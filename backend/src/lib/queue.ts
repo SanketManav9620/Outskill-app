@@ -11,6 +11,11 @@ import { env } from '../env';
  * - Instantiates the BullMQ Queue named "email-send".
  * - Configures global default job retry options and exponential backoff delays.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file Redis ka connection aur BullMQ queue (`email-send`) setup karti hai.
+ * Yaha decide hota hai ki fail hone par job 3 baar retry hogi (exponential delay ke sath)
+ * aur Redis connection pe retry disable rakha hai taaki queue blocking commands fail na ho.
+ * 
  * CRITICAL INTERVIEW CONCEPTS:
  * 1. maxRetriesPerRequest: null
  *    BullMQ requires that maxRetriesPerRequest is set to NULL on the Redis connection.

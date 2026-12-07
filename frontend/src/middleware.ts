@@ -10,6 +10,10 @@ import { withAuth } from 'next-auth/middleware';
  * - If a user is not logged in with an active NextAuth session, automatically
  *   redirects them to `/login`.
  * 
+ * 💡 Hinglish Crux:
+ * Ye Next.js ka Edge middleware hai. Agar koi bina login kiye `/dashboard` kholne ki koshish kare,
+ * toh ye use turant `/login` page pe redirect kar deta hai taaki private data secure rahe.
+ * 
  * HOW THE REQUEST FLOWS:
  * 1. User navigates to http://localhost:3000/dashboard.
  * 2. Next.js executes this edge middleware before rendering any React components.

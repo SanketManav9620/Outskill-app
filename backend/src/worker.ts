@@ -19,6 +19,12 @@ import { EmailJobStatus } from '@prisma/client';
  * - Synchronizes delivery status to PostgreSQL (Prisma) and Elasticsearch.
  * - Listens for completion and failure events, handling retry backoff.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file background me chalne wala worker daemon hai jo Redis queue me se emails nikalta hai,
+ * sender ki hourly limit check karta hai, Nodemailer se email send karta hai, aur delivery status
+ * PostgreSQL aur Elasticsearch me update karta hai. Isko HTTP server se alag rakha gaya hai taaki
+ * API fast rahe.
+ * 
  * WHY IS THIS SEPARATE FROM THE API? (CRITICAL INTERVIEW CONCEPT):
  * Decoupling the worker from the HTTP server ensures that heavy email sending,
  * network delays, and SMTP timeouts never block HTTP request/response loops.
@@ -40,6 +46,11 @@ console.log('🚀 Starting standalone BullMQ Worker for "email-send" queue...');
  * TASK / PURPOSE:
  * Recovers any scheduled email jobs from PostgreSQL that are missing from Redis.
  * This guarantees zero job loss even if Redis crashed, was restarted, or flushed.
+ * 
+ * 💡 Hinglish Crux:
+ * Worker ke start hote hi ye function PostgreSQL se saare `SCHEDULED` jobs check karta hai.
+ * Agar Redis crash/restart hone se koi job Redis se gayab ho gayi ho, toh ye bina duplicate kiye
+ * unhe remaining delay ke sath wapas Redis BullMQ queue me daal deta hai (0% Data Loss).
  * 
  * WHEN REQUEST REACHES HERE:
  * Automatically executed once upon worker startup (boot time).
@@ -114,6 +125,11 @@ export async function reconcileScheduledJobs(): Promise<void> {
  * TASK / PURPOSE:
  * Listens on the 'email-send' queue and processes each scheduled email job.
  * 
+ * 💡 Hinglish Crux:
+ * Ye actual processor function hai. Redis queue se job uthata hai, DB se details leta hai,
+ * Redis atomic counter se check karta hai ki sender ki hourly limit cross toh nahi hui.
+ * Agar cross hui toh agle ghante ke liye postpone kar deta hai, varna email bhej kar status 'SENT' kar deta hai.
+ * 
  * WHEN A JOB IS PROCESSED:
  * When the job's scheduled delay timer expires in Redis, BullMQ moves the job
  * from 'delayed' to 'wait' status, and this worker pulls it for execution.
@@ -146,6 +162,11 @@ export const emailWorker = new Worker<EmailJobData>(
 
     /**
      * STEP 2: DISTRIBUTED PER-SENDER HOURLY RATE LIMITING (Raw Redis)
+     * 
+     * 💡 Hinglish Crux:
+     * Redis me `INCR` command se is ghante ka counter badhate hain. Agar limit se zyada ho gaya,
+     * toh `DECR` karke counter rollback karte hain, Slack pe alert bhejte hain, aur `job.moveToDelayed()`
+     * se job ko agle ghante ke liye schedule kar dete hain bina drop ya fail kiye.
      * 
      * HOW IT WORKS:
      * - Key format: `ratelimit:{senderId}:{YYYY-MM-DDTHH}` (1-hour fixed window).
@@ -255,6 +276,10 @@ emailWorker.on('completed', (job: Job<EmailJobData>) => {
  * Event: 'failed'
  * Fired when job handler throws an error (e.g. SMTP connection timeout).
  * BullMQ automatically retries the job up to opts.attempts (3) with exponential backoff.
+ * 
+ * 💡 Hinglish Crux:
+ * Agar email send fail ho (jaise network drop), toh BullMQ ise 3 baar retry karega (1s, 2s, 4s delay).
+ * Jab teeno retries khatam ho jati hain, tabhi ye DB aur Elasticsearch me status 'FAILED' update karta hai with exact error reason.
  * 
  * FINAL FAILURE HANDLING:
  * When job.attemptsMade >= maxAttempts, all retries have been exhausted.

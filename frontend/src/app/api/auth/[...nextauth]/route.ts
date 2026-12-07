@@ -14,6 +14,11 @@ import { authOptions } from '@/lib/auth';
  *     - POST /api/auth/signout
  *     - GET  /api/auth/csrf
  * 
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * Next.js me NextAuth ka saara backend logic is single catch-all route se chalta hai.
+ * Google se aane wala authorization code yahi receive hota hai, tokens exchange hote hain,
+ * aur browser me encrypted session cookie set hoti hai.
+ * 
  * CONTROL FLOW:
  * Incoming HTTP requests are passed to `NextAuth(authOptions)`. NextAuth inspects
  * the sub-path parameters and dispatches the corresponding OAuth or session logic.

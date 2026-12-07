@@ -20,7 +20,9 @@
     "test:elasticsearch": "ts-node scripts/testElasticsearch.ts",
     "test:batch": "ts-node scripts/testBatchSchedule.ts",
     "test:error": "ts-node scripts/testErrorHandler.ts",
-    "test:load": "ts-node scripts/loadTest.ts"
+    "test:load": "ts-node scripts/loadTest.ts",
+    "test:auth": "ts-node scripts/testAuthToken.ts",
+    "test:starttime": "ts-node --transpile-only scripts/testStartTime.ts"
   },
   "keywords": [],
   "author": "",
@@ -35,6 +37,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "ioredis": "^5.4.0",
+    "jose": "^4.15.9",
     "nodemailer": "^6.9.13",
     "zod": "^3.23.8"
   },

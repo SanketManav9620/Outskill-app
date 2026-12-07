@@ -9,6 +9,11 @@ import { Request, Response, NextFunction } from 'express';
  * - Provides an `asyncHandler` wrapper to catch unhandled async Promise rejections.
  * - Provides the terminal 4-parameter Express error handler middleware.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file pooray backend ka central shock-absorber hai. `asyncHandler` har async function
+ * ke errors ko pakad ke `next(err)` me bhejta hai, aur `errorHandler` middleware server ko
+ * crash hone se bacha kar frontend ko ek structured JSON error format deta hai.
+ * 
  * WHY IS THIS CRITICAL IN PRODUCTION / INTERVIEWS?
  * 1. Express 4 does not automatically catch unhandled rejected Promises in async handlers.
  *    Without `asyncHandler` or `try/catch`, an uncaught rejection will cause the request
@@ -20,6 +25,9 @@ import { Request, Response, NextFunction } from 'express';
 /**
  * AppError Class
  * Custom operational error class that attaches an HTTP status code and an application error code.
+ * 
+ * 💡 Hinglish Crux:
+ * Custom Error class jisme status code (jaise 400 ya 404) aur machine-readable code pass kar sakte hain.
  */
 export class AppError extends Error {
   statusCode: number;
@@ -38,6 +46,9 @@ export class AppError extends Error {
  * 
  * TASK / PURPOSE:
  * Higher-order function that wraps async Express route handlers.
+ * 
+ * 💡 Hinglish Crux:
+ * Har async route handler ko try/catch likhe bina safely wrap karta hai taaki koi unhandled rejection request ko hang na kare.
  * 
  * WHEN REQUEST REACHES HERE:
  * Wraps every async endpoint in `email.ts` and `slack.ts`.
@@ -62,6 +73,10 @@ export const asyncHandler =
  * 
  * TASK / PURPOSE:
  * Centralized terminal error handler middleware.
+ * 
+ * 💡 Hinglish Crux:
+ * Jab koi bhi route error throw karta hai, ye middleware use catch karke status code determine
+ * karta hai aur JSON response `{ error: { message, code } }` return karta hai.
  * 
  * WHEN REQUEST REACHES HERE:
  * Whenever any route or middleware calls `next(err)` or throws an error inside `asyncHandler`.

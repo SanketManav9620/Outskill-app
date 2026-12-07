@@ -5,6 +5,7 @@ import { authMiddleware } from './middleware/auth';
 import { basicAuthMiddleware } from './middleware/basicAuth';
 import emailRouter from './routes/email';
 import slackRouter from './routes/slack';
+import adminRouter from './routes/admin';
 import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { ExpressAdapter } from '@bull-board/express';
@@ -26,6 +27,11 @@ import './worker';
  * - Mounts authenticated business routes: /api/emails and Slack OAuth endpoints.
  * - Connects the centralized error-handling middleware.
  * - Initializes the Elasticsearch index on server startup.
+ * 
+ * 💡 Hinglish Crux:
+ * Ye file backend application ka main entrypoint (darwaza) hai. Yaha Express server start hota hai,
+ * CORS aur JSON parsers lagte hain, Bull Board dashboard mount hota hai, aur business routes
+ * (`/api/emails`, Slack) ko attach karke global error handler se wrap kiya jata hai.
  * 
  * REQUEST LIFECYCLE IN EXPRESS:
  * 1. HTTP Request arrives from client (e.g., Browser or Postman) at port 5000.
@@ -150,10 +156,14 @@ app.get('/health', (_req: Request, res: Response) => {
  *    Protected by authMiddleware. Every request checks authentication, attaches
  *    req.user, and routes to email endpoints (create, batch schedule, search, list).
  * 
- * 2. / (Slack Router):
+ * 2. /admin (Admin Router):
+ *    Protected by basicAuthMiddleware. POST /admin/reset-queue (affects every user's queue).
+ * 
+ * 3. / (Slack Router):
  *    Routes /auth/slack/start, /auth/slack/callback, and /api/slack/status for OAuth v2.
  */
 app.use('/api/emails', authMiddleware, emailRouter);
+app.use('/admin', basicAuthMiddleware, adminRouter);
 app.use('/', slackRouter);
 
 /**

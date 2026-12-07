@@ -8,6 +8,11 @@ import prisma from './prisma';
  * - Provides helper functions to send real-time notifications to team Slack channels.
  * - Formats markdown alert blocks when a sender hits their hourly dispatch limit.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file sender ka hourly quota khatam hone par Slack channel pe alert message post
+ * karti hai. Iska code 'silent fail' karta hai taaki agar Slack down ho, toh bhi
+ * background worker crash na ho.
+ * 
  * FAULT-TOLERANT DESIGN PRINCIPLE (CRITICAL FOR INTERVIEWS):
  * Outgoing webhook notifications are "best-effort" secondary side effects.
  * If Slack is down, or if the user hasn't configured a webhook yet, this function
@@ -20,6 +25,10 @@ import prisma from './prisma';
  * 
  * TASK / PURPOSE:
  * Posts an alert message to Slack when a sender exceeds MAX_EMAILS_PER_HOUR_PER_SENDER.
+ * 
+ * 💡 Hinglish Crux:
+ * Jab koi sender apni hourly limit (e.g. 100/hr) cross karta hai, ye function database
+ * se user ka Slack webhook URL nikal kar formatted markdown alert bhejta hai.
  * 
  * WHEN REQUEST REACHES HERE:
  * Called inside `worker.ts` when Redis `INCR` returns a count greater than the hourly threshold.

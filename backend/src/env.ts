@@ -12,6 +12,11 @@ dotenv.config();
  * Defines a strict schema using Zod to validate and type-check all environment
  * variables before the application starts up.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file `.env` ke variables ko Zod se strictly check karti hai. Agar koi zaroori setting
+ * (jaise DATABASE_URL ya REDIS_URL) missing ho, toh server startup pe hi fail-fast crash
+ * hokar error bata deta hai taaki beech running me errors na aayein.
+ * 
  * WHY THIS IS CRITICAL IN PRODUCTION / INTERVIEWS:
  * - Fail-fast principle: If a required configuration (like DATABASE_URL or REDIS_URL)
  *   is missing or wrong, the server will crash immediately on boot with a clear error
@@ -65,6 +70,19 @@ export const envSchema = z.object({
   // Bull Board administrative web dashboard HTTP Basic Auth credentials
   BULLBOARD_USER: z.string().default('admin'),
   BULLBOARD_PASS: z.string().default('admin123'),
+
+  // API_AUTH_SECRET: Shared with the frontend server. The frontend signs a short-lived
+  // token for the signed-in Google user; the backend verifies it with this secret to know
+  // which user a request belongs to. No default on purpose: without it every user would
+  // be indistinguishable, so the server refuses to start.
+  API_AUTH_SECRET: z
+    .string({ required_error: 'API_AUTH_SECRET is required (use the same value as the frontend)' })
+    .min(32, 'API_AUTH_SECRET must be at least 32 characters'),
+
+  // FRONTEND_URL: Where to send the browser back to after connecting Slack
+  // (e.g. https://outskill-app-frontend.vercel.app). Optional; without it the
+  // Slack callback answers with JSON instead of redirecting.
+  FRONTEND_URL: z.string().url().optional(),
 });
 
 // Infer TypeScript type directly from the Zod schema

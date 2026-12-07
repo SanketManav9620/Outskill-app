@@ -15,6 +15,12 @@ import { Mail, ArrowRight } from 'lucide-react';
  * - Monitors session state with `useSession()`: automatically redirects already-authenticated
  *   users to `/dashboard`.
  * 
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * Ye login page hai. User jaise hi page par aata hai, `useSession()` check karta hai ki user
+ * already logged in hai ya nahi. Agar pehle se logged in hai, toh turant `/dashboard` bhej deta hai.
+ * Agar logged in nahi hai, toh "Sign in with Google" button click hone par NextAuth ke zariye Google
+ * ke consent screen pe bhejta hai.
+ * 
  * CONTROL FLOW:
  * 1. User arrives at `/login`.
  * 2. `useEffect` checks session status. If already 'authenticated', routes directly to `/dashboard`.
@@ -25,14 +31,20 @@ export default function LoginPage() {
   const { data: session, status } = useSession();
   const router = useRouter();
 
-  // If already authenticated, skip login and forward user to dashboard
+  /**
+   * Session Check Redirection Effect:
+   * 💡 Hinglish Crux: Agar user ka status 'authenticated' ho gaya, toh bina time waste kiye dashboard pe push kar do.
+   */
   useEffect(() => {
     if (status === 'authenticated') {
       router.push('/dashboard');
     }
   }, [status, router]);
 
-  // Trigger Google OAuth 2.0 flow
+  /**
+   * handleGoogleSignIn()
+   * 💡 Hinglish Crux: Google OAuth popup/redirect trigger karta hai aur login ke baad `/dashboard` pe wapas lata hai.
+   */
   const handleGoogleSignIn = () => {
     signIn('google', { callbackUrl: '/dashboard' });
   };

@@ -15,34 +15,39 @@ import { AlertCircle } from 'lucide-react';
  * - Displays recipient, subject, the exact failure reason (`errorMessage`), and status.
  * - Auto-refreshes every 5 seconds via SWR.
  * 
+ * 💡 Hinglish Crux:
+ * Ye table un emails ko dikhata hai jo 3 retries ke baad bhi fail ho gayi (jaise invalid email address).
+ * Yaha failure ka exact reason (`errorMessage`) red color me dikhta hai taaki user debug kar sake.
+ * 
  * CONTROL FLOW:
  * SWR requests GET `/api/emails?status=failed&limit=50`. When the background worker
  * exhausts 3 attempts and marks a job as FAILED, it surfaces here with error details.
  */
 
-const fetcher = async (url: string) => {
-  const res = await fetch(url, {
-    headers: { 'x-user-id': 'demo-user-id' },
-  });
-  if (!res.ok) {
-    const json = await res.json().catch(() => ({}));
-    const errMsg = json.error?.message || json.error || 'Failed to fetch failed emails';
-    throw new Error(errMsg);
-  }
-  const json = await res.json();
+/**
+ * fetcher()
+ * 💡 Hinglish Crux: SWR ke liye standard fetch helper function jo failed emails ka JSON response lata hai.
+ */
+// Calls the backend as the signed-in user (adds their token, see lib/api.ts)
+const fetcher = async (path: string) => {
+  const json = await apiFetch<{ data?: EmailJobItem[] }>(path);
   return json.data || [];
 };
 
-import { getBackendUrl } from '@/lib/api';
+import { apiFetch } from '@/lib/api';
 
 export interface FailedEmailsTableProps {
   onError?: (err: Error) => void;
 }
 
-
+/**
+ * FailedEmailsTable Component
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * SWR se `/api/emails?status=failed` se un emails ko lata hai jinke 3 retry attempts exhaust ho chuke hain.
+ * Table me recipient, subject, aur exact failure reason (`errorMessage`) red alert badge me render karta hai.
+ */
 export function FailedEmailsTable({ onError }: FailedEmailsTableProps) {
-  const backendUrl = getBackendUrl();
-  const endpoint = `${backendUrl}/api/emails?status=failed&limit=50`;
+  const endpoint = '/api/emails?status=failed&limit=50';
 
   const { data: rows = [], error, isLoading } = useSWR<EmailJobItem[]>(
     endpoint,

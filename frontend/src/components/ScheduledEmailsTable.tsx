@@ -16,37 +16,44 @@ import { Clock } from 'lucide-react';
  * - Auto-refreshes every 5 seconds (`refreshInterval: 5000`) so user sees jobs
  *   leave the queue in real-time when the background worker processes them.
  * 
+ * 💡 Hinglish Crux:
+ * Ye table pending scheduled emails dikhata hai. SWR library use karke har 5 second me
+ * backend se data refresh karta hai taaki jab worker email dispatch kare, toh table bina page
+ * reload kiye live update ho jaye.
+ * 
  * CONTROL FLOW:
  * 1. Component mounts in DashboardLayout when activeTab === 'scheduled'.
- * 2. SWR calls `fetcher(endpoint)` with `x-user-id` header.
+ * 2. SWR calls `fetcher(endpoint)` with the signed-in user's token.
  * 3. Express API returns matching `SCHEDULED` EmailJob records.
  * 4. Component maps data to columns (Recipient, Subject, Scheduled Time, Status badge)
  *    and renders via `<DataTable>`.
  */
 
-const fetcher = async (url: string) => {
-  const res = await fetch(url, {
-    headers: { 'x-user-id': 'demo-user-id' },
-  });
-  if (!res.ok) {
-    const json = await res.json().catch(() => ({}));
-    const errMsg = json.error?.message || json.error || 'Failed to fetch scheduled emails';
-    throw new Error(errMsg);
-  }
-  const json = await res.json();
+/**
+ * fetcher()
+ * 💡 Hinglish Crux: SWR ke liye standard fetch utility. Backend endpoint se data nikalta hai aur JSON return karta hai.
+ */
+// Calls the backend as the signed-in user (adds their token, see lib/api.ts)
+const fetcher = async (path: string) => {
+  const json = await apiFetch<{ data?: EmailJobItem[] }>(path);
   return json.data || [];
 };
 
-import { getBackendUrl } from '@/lib/api';
+import { apiFetch } from '@/lib/api';
 
 export interface ScheduledEmailsTableProps {
   onError?: (err: Error) => void;
 }
 
-
+/**
+ * ScheduledEmailsTable Component
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * SWR hook use karke `/api/emails?status=scheduled` se pending emails mangata hai.
+ * `refreshInterval: 5000` set hai, matlab har 5s me backend se background revalidation hoti hai
+ * aur jaise hi background worker koi email send karta hai, wo is table se automatically gayab ho jati hai.
+ */
 export function ScheduledEmailsTable({ onError }: ScheduledEmailsTableProps) {
-  const backendUrl = getBackendUrl();
-  const endpoint = `${backendUrl}/api/emails?status=scheduled&limit=50`;
+  const endpoint = '/api/emails?status=scheduled&limit=50';
 
   const { data: rows = [], error, isLoading } = useSWR<EmailJobItem[]>(
     endpoint,

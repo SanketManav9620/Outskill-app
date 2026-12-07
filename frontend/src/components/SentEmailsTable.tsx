@@ -15,34 +15,39 @@ import { CheckCircle2 } from 'lucide-react';
  * - Shows recipient, subject snippet, delivery timestamp (`sentAt`), and success badge.
  * - Auto-refreshes every 5 seconds via SWR to capture newly completed dispatches.
  * 
+ * 💡 Hinglish Crux:
+ * Ye table un sabhi emails ko dikhata hai jo successfully deliver ho chuki hain (`SENT`).
+ * Isme actual delivery time (`sentAt`) aur sender info live SWR polling se dikhti hai.
+ * 
  * CONTROL FLOW:
  * SWR issues GET `/api/emails?status=sent&limit=50`. Express returns delivered
  * records, and `DataTable` displays them in descending chronological order.
  */
 
-const fetcher = async (url: string) => {
-  const res = await fetch(url, {
-    headers: { 'x-user-id': 'demo-user-id' },
-  });
-  if (!res.ok) {
-    const json = await res.json().catch(() => ({}));
-    const errMsg = json.error?.message || json.error || 'Failed to fetch sent emails';
-    throw new Error(errMsg);
-  }
-  const json = await res.json();
+/**
+ * fetcher()
+ * 💡 Hinglish Crux: SWR ke liye standard fetch helper function jo delivered emails ka JSON lata hai.
+ */
+// Calls the backend as the signed-in user (adds their token, see lib/api.ts)
+const fetcher = async (path: string) => {
+  const json = await apiFetch<{ data?: EmailJobItem[] }>(path);
   return json.data || [];
 };
 
-import { getBackendUrl } from '@/lib/api';
+import { apiFetch } from '@/lib/api';
 
 export interface SentEmailsTableProps {
   onError?: (err: Error) => void;
 }
 
-
+/**
+ * SentEmailsTable Component
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * SWR se `/api/emails?status=sent` se delivered emails fetch karta hai.
+ * Har 5s me auto-poll karta hai taaki naye deliver huye emails top par show hote rahein.
+ */
 export function SentEmailsTable({ onError }: SentEmailsTableProps) {
-  const backendUrl = getBackendUrl();
-  const endpoint = `${backendUrl}/api/emails?status=sent&limit=50`;
+  const endpoint = '/api/emails?status=sent&limit=50';
 
   const { data: rows = [], error, isLoading } = useSWR<EmailJobItem[]>(
     endpoint,

@@ -11,6 +11,11 @@ import prisma from './prisma';
  * - Creates and manages the schema mappings for the 'emails' index.
  * - Upserts email jobs into Elasticsearch whenever created, sent, or rescheduled.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file Elasticsearch client configure karti hai. Emails ko fast fuzzy search
+ * aur BM25 relevance ranking dene ke liye yaha index create hota hai aur har email
+ * job status update par documents sync hote hain.
+ * 
  * WHY USE ELASTICSEARCH FOR SEARCH? (INTERVIEW CONCEPT):
  * Relational databases like PostgreSQL use B-tree indexes, which perform poorly
  * for arbitrary substring searches (`LIKE '%keyword%'` causes full table scans).
@@ -35,6 +40,10 @@ export const EMAILS_INDEX = 'emails';
  * TASK / PURPOSE:
  * Checks if the 'emails' index exists in Elasticsearch. If missing, creates it
  * with strictly typed field mappings.
+ * 
+ * 💡 Hinglish Crux:
+ * Server start hote hi check karta hai ki Elasticsearch me 'emails' index bana hai ya nahi.
+ * Agar nahi hai toh specific data types (text for subject/body, keyword for status/IDs) ke sath create kar deta hai.
  * 
  * WHEN REQUEST REACHES HERE:
  * Called on server startup inside index.ts (`ensureEmailsIndex()`).
@@ -81,6 +90,10 @@ export async function ensureEmailsIndex(): Promise<void> {
  * 
  * TASK / PURPOSE:
  * Upserts an EmailJob row into the 'emails' Elasticsearch index.
+ * 
+ * 💡 Hinglish Crux:
+ * Jab bhi email schedule hoti hai ya uska status badalta hai (SENT/FAILED), ye function
+ * us record ko Elasticsearch me save/update karta hai taaki search results instantly updated milein.
  * 
  * WHEN REQUEST REACHES HERE:
  * Called whenever an EmailJob is scheduled, rescheduled due to rate limit,

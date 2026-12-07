@@ -12,6 +12,10 @@ import GoogleProvider from 'next-auth/providers/google';
  * - Customizes session and JWT callbacks so the Google user ID (`sub`)
  *   is cleanly mapped into `session.user.id`.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file Next.js frontend me Google Login (OAuth 2.0) setup karti hai. Stateless JWT session
+ * use karti hai taaki database session storage ki zaroorat na pade, aur user ID ko session object me inject karti hai.
+ * 
  * HOW THE OAUTH FLOW WORKS:
  * 1. User clicks "Sign in with Google" on `/login`.
  * 2. NextAuth redirects user to Google's consent screen.

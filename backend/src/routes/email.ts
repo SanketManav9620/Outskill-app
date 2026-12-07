@@ -2,13 +2,54 @@ import { Router, Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { createEmailSchema, getEmailsQuerySchema, scheduleBatchEmailSchema } from '../schemas/email';
 import prisma from '../lib/prisma';
-import { emailQueue, redisConnection } from '../lib/queue';
-import { reconcileScheduledJobs } from '../worker';
+import { emailQueue } from '../lib/queue';
 import { EmailJobStatus } from '@prisma/client';
 import { indexEmailJob, esClient, EMAILS_INDEX } from '../lib/elasticsearch';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 
 const router = Router();
+
+/**
+ * resolveSender()
+ *
+ * Returns the sender a job should go out from, making sure it belongs to this user.
+ * - No senderId: the user's own default sender (created on first use).
+ * - senderId owned by this user: that sender.
+ * - senderId that does not exist yet: created for this user.
+ * - senderId owned by ANOTHER user: 403. Sharing it would also share that sender's
+ *   hourly limit and send its Slack alerts to the other user's workspace.
+ *
+ * 💡 Hinglish Crux: Pehle sender sirf ID se dhundha jata tha, isliye do users ek hi
+ * sender (aur uski hourly limit) share kar sakte the. Ab har user ka apna sender hota hai.
+ */
+async function resolveSender(userId: string, senderId?: string) {
+  if (!senderId) {
+    const existingDefault = await prisma.sender.findFirst({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (existingDefault) return existingDefault;
+    return prisma.sender.create({
+      data: { userId, name: 'Default Sender', fromEmail: 'sender@example.com' },
+    });
+  }
+
+  const existing = await prisma.sender.findUnique({ where: { id: senderId } });
+  if (existing) {
+    if (existing.userId !== userId) {
+      throw new AppError(
+        `Sender "${senderId}" belongs to another account. Leave the sender empty to use your own.`,
+        403,
+        'SENDER_NOT_OWNED'
+      );
+    }
+    return existing;
+  }
+
+  return prisma.sender.create({
+    data: { id: senderId, userId, name: 'Default Sender', fromEmail: 'sender@example.com' },
+  });
+}
 
 /**
  * ============================================================================
@@ -21,6 +62,11 @@ const router = Router();
  * 3. GET  /search         : High-performance full-text search via Elasticsearch
  *                           with an automatic PostgreSQL fallback if Elasticsearch is down.
  * 4. GET  /               : Paginated listing of email jobs filtered by status.
+ * 
+ * 💡 Hinglish Crux:
+ * Ye file emails ki saari API routes handle karti hai. Batch me email schedule karna
+ * (staggered delay ke sath), single email schedule karna, Elasticsearch se fast search
+ * karna (PostgreSQL fallback ke sath), aur paginated tables ke liye emails fetch karna.
  */
 
 /**
@@ -29,6 +75,10 @@ const router = Router();
  * TASK / PURPOSE:
  * Schedules a batch of emails for multiple recipients with an optional stagger delay
  * (e.g. send to recipient 0 at T, recipient 1 at T + delaySeconds, etc.).
+ * 
+ * 💡 Hinglish Crux:
+ * Ek sath hazaro recipients ko staggered timing pe schedule karta hai. Har recipient ke liye
+ * PostgreSQL me row banata hai, BullMQ queue me delayed job dalta hai, aur Elasticsearch me index karta hai.
  * 
  * WHEN REQUEST REACHES HERE:
  * When a user submits the "Compose Modal" on the frontend after selecting multiple
@@ -66,17 +116,8 @@ router.post(
     const { subject, body, senderId, recipients, startTime, delaySeconds } = parseResult.data;
     const userId = req.user!.id;
 
-    // 2. Ensure sender account exists for this user (upsert guarantees referential integrity)
-    const sender = await prisma.sender.upsert({
-      where: { id: senderId },
-      update: {},
-      create: {
-        id: senderId,
-        userId: userId,
-        name: 'Default Sender',
-        fromEmail: 'sender@example.com',
-      },
-    });
+    // 2. Use a sender that belongs to this user (their default one if none was given)
+    const sender = await resolveSender(userId, senderId);
 
     const createdJobs = [];
 
@@ -138,41 +179,13 @@ router.post(
 );
 
 /**
- * POST /api/emails/reset-queue
- * 
- * Flushes stale/corrupted BullMQ queue keys from Redis and re-enqueues
- * all pending SCHEDULED jobs from PostgreSQL for immediate dispatch.
- */
-router.post(
-  '/reset-queue',
-  asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-    // 1. Fetch all keys matching bull:email-send*
-    const keys = await redisConnection.keys('bull:email-send*');
-    if (keys.length > 0) {
-      await redisConnection.del(...keys);
-    }
-
-    // 2. Clear bullJobId on all currently SCHEDULED email jobs
-    await prisma.emailJob.updateMany({
-      where: { status: EmailJobStatus.SCHEDULED },
-      data: { bullJobId: null },
-    });
-
-    // 3. Trigger reconciliation to re-enqueue clean BullMQ jobs
-    await reconcileScheduledJobs();
-
-    res.json({
-      success: true,
-      message: `Cleaned ${keys.length} queue keys and re-queued pending scheduled jobs.`,
-    });
-  })
-);
-
-/**
  * POST /api/emails
  * 
  * TASK / PURPOSE:
  * Schedules a single email job.
+ * 
+ * 💡 Hinglish Crux:
+ * Ek single email ko target scheduled time ke liye BullMQ queue aur database me schedule karta hai.
  * 
  * WHEN REQUEST REACHES HERE:
  * When an external API or single dispatch action submits an email payload.
@@ -205,17 +218,8 @@ router.post(
     const { subject, body, recipientEmail, senderId, scheduledAt } = parseResult.data;
     const userId = req.user!.id;
 
-    // 2. Ensure sender exists
-    const sender = await prisma.sender.upsert({
-      where: { id: senderId },
-      update: {},
-      create: {
-        id: senderId,
-        userId: userId,
-        name: 'Default Sender',
-        fromEmail: 'sender@example.com',
-      },
-    });
+    // 2. Use a sender that belongs to this user
+    const sender = await resolveSender(userId, senderId);
 
     // 3. Create EmailJob row in PostgreSQL
     const emailJob = await prisma.emailJob.create({
@@ -268,6 +272,10 @@ router.post(
  * TASK / PURPOSE:
  * Full-text search across subject, body, and recipientEmail.
  * Uses Elasticsearch for fast BM25 relevance scoring.
+ * 
+ * 💡 Hinglish Crux:
+ * Ye endpoint Elasticsearch me fuzzy keyword search karta hai. Agar Elasticsearch band ho ya error aaye,
+ * toh turant catch block PostgreSQL ke ILIKE search se data nikal kar deta hai (100% search uptime).
  * 
  * FAULT TOLERANCE / FALLBACK MECHANISM (INTERVIEW FAVORITE):
  * If Elasticsearch is unreachable (e.g. cluster node failure), the handler
@@ -397,6 +405,10 @@ router.get(
  * 
  * TASK / PURPOSE:
  * Fetches a paginated list of email jobs filtered by status for the current user.
+ * 
+ * 💡 Hinglish Crux:
+ * Dashboard tables ke liye emails fetch karta hai. Prisma transaction `$transaction` use karke
+ * ek sath data slice (skip/take) aur total count lata hai taaki pagination accurate rahe.
  * 
  * WHEN REQUEST REACHES HERE:
  * When the frontend tables (ScheduledEmailsTable, SentEmailsTable, FailedEmailsTable)

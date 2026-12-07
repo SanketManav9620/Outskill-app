@@ -10,6 +10,10 @@ import { env } from '../env';
  * - Parses and decodes the HTTP `Authorization: Basic <base64>` header.
  * - Verifies credentials against configured environment variables.
  * 
+ * 💡 Hinglish Crux:
+ * Ye middleware `/admin/queues` wale Bull Board UI ko protect karta hai.
+ * Browser me username aur password popup khulta hai, aur verify hone par hi queue monitor karne deta hai.
+ * 
  * HOW HTTP BASIC AUTH WORKS (INTERVIEW CONCEPT):
  * 1. Client attempts to access a protected URL without an Authorization header.
  * 2. Server responds with HTTP 401 Unauthorized and header `WWW-Authenticate: Basic realm="..."`.
@@ -24,6 +28,9 @@ import { env } from '../env';
  * 
  * TASK / PURPOSE:
  * Enforces username/password security on Bull Board dashboard endpoints.
+ * 
+ * 💡 Hinglish Crux:
+ * Request ke headers me se `Authorization: Basic ...` padh kar username aur password match karta hai.
  * 
  * WHEN REQUEST REACHES HERE:
  * Whenever any request is made to `/admin/queues` or its static assets.

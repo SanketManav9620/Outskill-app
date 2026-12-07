@@ -8,6 +8,11 @@ import { PrismaClient } from '@prisma/client';
  * - Creates and exports a single, shared PrismaClient database connection instance.
  * - Attaches logging for SQL queries, errors, and warnings in development mode.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file database (PostgreSQL) ke sath connection banati hai. Isme 'Singleton Pattern'
+ * use kiya gaya hai taaki local development me file save hone par bar-bar naye DB
+ * connections na bane aur database connection pool exhaust hokar crash na ho.
+ * 
  * WHY IS THIS SINGLETON PATTERN CRITICAL? (INTERVIEW FAVORITE):
  * In Node.js development environments, tools like ts-node-dev or Next.js trigger
  * hot code reloads whenever a file changes. If we called `new PrismaClient()` directly

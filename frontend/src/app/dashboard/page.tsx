@@ -7,7 +7,7 @@ import { ScheduledEmailsTable } from '@/components/ScheduledEmailsTable';
 import { SentEmailsTable } from '@/components/SentEmailsTable';
 import { FailedEmailsTable } from '@/components/FailedEmailsTable';
 import { DataTable, Column } from '@/components/DataTable';
-import { getBackendUrl } from '@/lib/api';
+import { apiFetch, getSlackConnectUrl } from '@/lib/api';
 import {
   Clock,
   CheckCircle2,
@@ -30,6 +30,11 @@ import {
  * - Manages live full-text search across subject, body, and recipients via Elasticsearch.
  * - Handles Slack workspace OAuth connection and status reporting.
  * - Coordinates the "Schedule Campaign" ComposeModal dialog.
+ * 
+ * 💡 Hinglish Crux:
+ * Ye frontend ka main dashboard controller hai. Yaha top stats cards (Scheduled, Sent, Failed)
+ * har 5 second me auto-refresh hote hain, tabs switch hote hain, live search execute hoti hai,
+ * aur naya email campaign schedule karne ke liye modal popup manage hota hai.
  * 
  * COMPONENT LIFECYCLE & DATA FLOW:
  * 1. On Mount:
@@ -94,6 +99,10 @@ export default function DashboardPage() {
    * TASK / PURPOSE:
    * Concurrently queries backend email endpoints to tally count of scheduled, sent, and failed jobs.
    * 
+   * 💡 Hinglish Crux (Data Flow & Work):
+   * Backend se Scheduled, Sent aur Failed emails ka count ek sath (Promise.all se) mangata hai
+   * aur top dashboard cards me update karta hai. Har 5 second me interval se auto-run hota hai.
+   * 
    * WHEN REQUEST REACHES HERE:
    * Called on initial mount and every 5 seconds via setInterval.
    * 
@@ -103,25 +112,16 @@ export default function DashboardPage() {
    */
   const fetchMetrics = useCallback(async () => {
     try {
-      const backendUrl = getBackendUrl();
-      const [schedRes, sentRes, failRes] = await Promise.all([
-        fetch(`${backendUrl}/api/emails?status=scheduled&limit=1`, { headers: { 'x-user-id': 'demo-user-id' } }),
-        fetch(`${backendUrl}/api/emails?status=sent&limit=1`, { headers: { 'x-user-id': 'demo-user-id' } }),
-        fetch(`${backendUrl}/api/emails?status=failed&limit=1`, { headers: { 'x-user-id': 'demo-user-id' } }),
+      const [schedData, sentData, failData] = await Promise.all([
+        apiFetch('/api/emails?status=scheduled&limit=1'),
+        apiFetch('/api/emails?status=sent&limit=1'),
+        apiFetch('/api/emails?status=failed&limit=1'),
       ]);
-
-      if (schedRes.ok && sentRes.ok && failRes.ok) {
-        const [schedData, sentData, failData] = await Promise.all([
-          schedRes.json(),
-          sentRes.json(),
-          failRes.json(),
-        ]);
-        setMetrics({
-          scheduledCount: schedData.pagination?.total ?? schedData.totalCount ?? (schedData.data?.length || 0),
-          sentCount: sentData.pagination?.total ?? sentData.totalCount ?? (sentData.data?.length || 0),
-          failedCount: failData.pagination?.total ?? failData.totalCount ?? (failData.data?.length || 0),
-        });
-      }
+      setMetrics({
+        scheduledCount: schedData.pagination?.total ?? schedData.totalCount ?? (schedData.data?.length || 0),
+        sentCount: sentData.pagination?.total ?? sentData.totalCount ?? (sentData.data?.length || 0),
+        failedCount: failData.pagination?.total ?? failData.totalCount ?? (failData.data?.length || 0),
+      });
     } catch (err) {
       // silent fetch failure for metrics
     }
@@ -134,7 +134,10 @@ export default function DashboardPage() {
     return () => clearInterval(interval);
   }, [fetchMetrics]);
 
-  // Handler invoked when ComposeModal successfully schedules jobs
+  /**
+   * handleComposeSuccess()
+   * 💡 Hinglish Crux: Jab user naya batch schedule kar leta hai, ye function green toast dikhata hai aur counters refresh karta hai.
+   */
   const handleComposeSuccess = (count: number) => {
     setToastMessage(`Successfully scheduled ${count} email job(s)!`);
     fetchMetrics(); // Refresh live counters
@@ -143,7 +146,10 @@ export default function DashboardPage() {
     }, 5000);
   };
 
-  // Centralized toast error presenter
+  /**
+   * handleFetchError()
+   * 💡 Hinglish Crux: Kisi bhi API call me problem aane par 5 second ke liye red error notification popup karta hai.
+   */
   const handleFetchError = (err: Error) => {
     setToastError(`Error: ${err.message || 'An unexpected error occurred'}`);
     setTimeout(() => {
@@ -157,6 +163,10 @@ export default function DashboardPage() {
    * TASK / PURPOSE:
    * Executes full-text search against the backend `/api/emails/search` endpoint.
    * 
+   * 💡 Hinglish Crux (Data Flow & Work):
+   * User jaise hi header search bar me keyword likhta hai ya tab switch karta hai,
+   * ye backend ke `/api/emails/search` endpoint se matching emails fetch karke table me dikhata hai.
+   * 
    * WHEN REQUEST REACHES HERE:
    * Called whenever `searchQuery` or `activeTab` changes.
    */
@@ -168,19 +178,10 @@ export default function DashboardPage() {
 
     setIsSearching(true);
     try {
-      const backendUrl = getBackendUrl();
-      const url = `${backendUrl}/api/emails/search?q=${encodeURIComponent(searchQuery)}&status=${activeTab}`;
-      const res = await fetch(url, {
-        headers: { 'x-user-id': 'demo-user-id' },
-      });
-
-      if (res.ok) {
-        const json = await res.json();
-        setSearchResults(json.data || []);
-      } else {
-        const json = await res.json().catch(() => ({}));
-        throw new Error(json.error?.message || json.error || 'Search query failed');
-      }
+      const json = await apiFetch<{ data?: EmailJobItem[] }>(
+        `/api/emails/search?q=${encodeURIComponent(searchQuery)}&status=${activeTab}`
+      );
+      setSearchResults(json.data || []);
     } catch (err: any) {
       handleFetchError(err);
     } finally {
@@ -188,18 +189,15 @@ export default function DashboardPage() {
     }
   }, [searchQuery, activeTab]);
 
-
+  /**
+   * checkSlackStatus()
+   * 💡 Hinglish Crux: Backend `/api/slack/status` se check karta hai ki user ka Slack connected hai ya nahi taaki green badge render ho.
+   */
   const checkSlackStatus = useCallback(async () => {
     try {
-      const backendUrl = getBackendUrl();
-      const res = await fetch(`${backendUrl}/api/slack/status`, {
-        headers: { 'x-user-id': 'demo-user-id' },
-      });
-      if (res.ok) {
-        const json = await res.json();
-        setSlackConnected(json.connected);
-        setSlackTeamName(json.teamName || json.teamId || null);
-      }
+      const json = await apiFetch('/api/slack/status');
+      setSlackConnected(json.connected);
+      setSlackTeamName(json.teamName || json.teamId || null);
     } catch (err) {
       console.error('Failed to fetch Slack status:', err);
     }
@@ -209,13 +207,42 @@ export default function DashboardPage() {
     checkSlackStatus();
   }, [checkSlackStatus]);
 
+  /**
+   * Slack OAuth return handler
+   * 💡 Hinglish Crux: Slack connect karke backend `/dashboard?slack=...` pe wapas bhejta hai.
+   * Yaha us result ka toast dikhate hain aur URL se `?slack=` hata dete hain.
+   */
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const slackResult = params.get('slack');
+    if (!slackResult) return;
+    if (slackResult === 'connected') {
+      setToastMessage('Slack connected. Rate-limit alerts will go to your channel.');
+      setTimeout(() => setToastMessage(null), 5000);
+    } else if (slackResult === 'denied') {
+      handleFetchError(new Error('Slack was not connected because access was not approved.'));
+    } else {
+      handleFetchError(new Error('Slack could not be connected. Try Connect Slack again.'));
+    }
+    params.delete('slack');
+    const rest = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
+  }, []);
+
   useEffect(() => {
     executeSearch();
   }, [executeSearch]);
 
-  const handleConnectSlack = () => {
-    const backendUrl = getBackendUrl();
-    window.location.href = `${backendUrl}/auth/slack/start`;
+  /**
+   * handleConnectSlack()
+   * 💡 Hinglish Crux: "Connect Slack" button click par browser ko backend OAuth URL `/auth/slack/start` pe redirect karta hai.
+   */
+  const handleConnectSlack = async () => {
+    try {
+      window.location.href = await getSlackConnectUrl();
+    } catch (err: any) {
+      handleFetchError(err);
+    }
   };
 
   const searchColumns: Column<EmailJobItem>[] = [

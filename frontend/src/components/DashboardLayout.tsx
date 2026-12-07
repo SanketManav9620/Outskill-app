@@ -3,6 +3,7 @@
 import React from 'react';
 import { useSession, signOut } from 'next-auth/react';
 import Image from 'next/image';
+import { clearApiToken } from '@/lib/api';
 import {
   Mail,
   LogOut,
@@ -25,6 +26,11 @@ import {
  * - Displays live Slack workspace connection status with interactive Reconnect button.
  * - Exposes the "Schedule Email Campaign" action button triggering the ComposeModal.
  * 
+ * 💡 Hinglish Crux:
+ * Ye dashboard ka visual frame/layout hai. Isme header me search bar, user profile,
+ * "Schedule Campaign" button, Slack connection status badge, aur queue switch karne ke
+ * tabs (Scheduled, Sent, Failed) present hote hain.
+ * 
  * PROPS & INTERFACES:
  * - activeTab: current active tab state.
  * - onTabChange: callback fired when user clicks a navigation tab.
@@ -45,7 +51,15 @@ export interface DashboardLayoutProps {
   onConnectSlack?: () => void;
 }
 
-
+/**
+ * DashboardLayout Component
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * Ye dashboard ka visual wrapper hai.
+ * 1) Top Navigation me real user profile aur NextAuth ka `signOut()` logout button deta hai.
+ * 2) Search bar input me type hote hi `onSearchChange` callback se parent dashboard ka search trigger karta hai.
+ * 3) Slack button click hone par OAuth start karwata hai.
+ * 4) Tabs (Scheduled, Sent, Failed) click hone par `onTabChange` callback se parent page ka state badalta hai.
+ */
 export function DashboardLayout({
   activeTab,
   onTabChange,
@@ -137,7 +151,11 @@ export function DashboardLayout({
 
               <button
                 id="logout-btn"
-                onClick={() => signOut({ callbackUrl: '/login' })}
+                onClick={() => {
+                  // Drop this user's backend token before the next person signs in
+                  clearApiToken();
+                  signOut({ callbackUrl: '/login' });
+                }}
                 title="Sign out"
                 className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#e2deea] bg-[#ffffff] text-[#23456c] hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 transition-all duration-200"
               >

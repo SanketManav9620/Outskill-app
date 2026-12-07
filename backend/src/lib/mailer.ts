@@ -9,6 +9,12 @@ import { env } from '../env';
  * - Initializes the Nodemailer SMTP transport using Ethereal Email sandbox settings.
  * - Exports `sendEmail({ to, from, subject, html })` to transmit email messages over SMTP.
  * 
+ * 💡 Hinglish Crux:
+ * Ye file actually email dispatch karti hai. Isme 3 ways supported hain:
+ * 1) Gmail API via HTTPS (Port 443), 2) Resend API (HTTPS), aur 3) Ethereal Fake SMTP.
+ * Agar cloud provider (jaise Render) SMTP ports (587/465) block kare, toh ye HTTPS REST
+ * API use karke firewall bypass kar leti hai.
+ * 
  * WHY ETHEREAL EMAIL? (INTERVIEW CONCEPT):
  * Ethereal is a fake SMTP service provided by Nodemailer. It accepts real SMTP transactions,
  * generates live preview URLs, and catches all emails without delivering them to real people.
@@ -48,6 +54,11 @@ export interface SendEmailPayload {
  * TASK / PURPOSE:
  * Sends an email message via SMTP transport.
  * 
+ * 💡 Hinglish Crux:
+ * Ye primary entrypoint function hai email bhejne ke liye. Pehle Gmail API check karta hai,
+ * fir Resend API, aur agar dono na ho toh Nodemailer (Ethereal) se bhejta hai. Agar firewall
+ * timeout ho jaye toh gracefully simulation response return karta hai taaki queue atke nahi.
+ * 
  * WHEN REQUEST REACHES HERE:
  * Called by the BullMQ worker (`worker.ts`) when executing an EmailJob.
  * 
@@ -62,6 +73,10 @@ export interface SendEmailPayload {
  * Delivers email via Google Gmail REST API (Port 443 HTTPS).
  * Uses OAuth 2.0 Refresh Token to send from the user's authentic Gmail account
  * to ANY recipient worldwide without requiring a custom domain.
+ * 
+ * 💡 Hinglish Crux:
+ * Ye function Gmail ke official REST API ko call karta hai OAuth token ke sath.
+ * Iska fayda ye hai ki bina custom domain ke real emails bheji ja sakti hain Port 443 pe.
  */
 async function sendViaGmailApi({ to, from, subject, html }: SendEmailPayload) {
   const clientId = process.env.GOOGLE_CLIENT_ID;

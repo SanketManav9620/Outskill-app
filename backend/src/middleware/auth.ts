@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
+import { API_AUDIENCE, TokenUser, verifyUserToken } from '../lib/authToken';
+import { AppError } from './errorHandler';
 
 /**
  * ============================================================================
@@ -7,14 +10,20 @@ import prisma from '../lib/prisma';
  * ============================================================================
  * WHAT THIS FILE DOES:
  * - Extends the Express `Request` type to include authenticated user details (`req.user`).
- * - Extracts user identity from incoming request headers (`x-user-id`).
- * - Automatically upserts the user in PostgreSQL so foreign key relationships are valid.
- * - Passes control to downstream route handlers with guaranteed user context.
- * 
- * ROLE IN INTERVIEW / MONOREPO ARCHITECTURE:
- * In a decoupled monorepo where Next.js authenticates via Google OAuth and calls
- * Express over REST, passing an authenticated identifier (e.g. JWT or user header)
- * ensures multitenancy: users can only view and schedule their own emails and senders.
+ * - Reads `Authorization: Bearer <token>` and verifies the token the frontend signed
+ *   for the signed-in Google user (lib/authToken.ts). Requests without a valid
+ *   token get HTTP 401. There is NO fallback user any more.
+ * - Creates the user row on first visit so foreign keys (senders, jobs) are valid.
+ *
+ * 💡 Hinglish Crux:
+ * Pehle ye middleware `x-user-id` header pe bharosa karta tha, aur frontend hamesha
+ * `demo-user-id` bhejta tha, isliye sab users ek hi account share kar rahe the. Ab har
+ * request me signed token chahiye. Token verify hone ke baad hi `req.user` set hota hai,
+ * aur saare routes `req.user.id` se hi data filter karte hain. Isliye har user ko sirf
+ * apne emails, senders aur Slack dikhte hain.
+ *
+ * WHERE CONTROL MOVES NEXT:
+ * Valid token → `next()` with `req.user` set. Missing/invalid token → 401 via errorHandler.
  */
 
 export interface AuthenticatedRequest extends Request {
@@ -25,63 +34,87 @@ export interface AuthenticatedRequest extends Request {
 }
 
 /**
- * authMiddleware()
- * 
- * TASK / PURPOSE:
- * Intercepts incoming requests to protected routes, resolves the user,
- * ensures the user exists in the database, and attaches `req.user`.
- * 
- * WHEN REQUEST REACHES HERE:
- * Executed as the first middleware on protected routes (such as `/api/emails/*` and `/auth/slack/*`).
- * 
- * HOW IT WORKS (STEP-BY-STEP):
- * 1. Checks for `x-user-id` in request headers. Defaults to 'test-user-id-123' if absent.
- * 2. Uses Prisma `upsert` to guarantee this user row exists in the PostgreSQL `User` table.
- *    (This prevents PostgreSQL Foreign Key Constraint violations when creating senders or jobs).
- * 3. Populates `req.user = { id: user.id, email: user.email }`.
- * 4. Invokes `next()` to move execution to the route handler.
- * 
- * WHERE CONTROL MOVES NEXT:
- * Calls `next()`, transferring execution to the route controller (e.g. email or slack router).
- * If an error occurs, responds with HTTP 500.
+ * ensureUser()
+ * Returns the user row for a verified token, creating it on the user's first request.
+ * 💡 Hinglish Crux: Pehli baar aane wale user ka DB record bana deta hai (Google id ke sath).
  */
-export async function authMiddleware(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    // 1. Read test user ID from header 'x-user-id' or default to stub test user
-    const headerUserId = req.headers['x-user-id'];
-    const userId = typeof headerUserId === 'string' && headerUserId.trim() !== ''
-      ? headerUserId.trim()
-      : 'test-user-id-123';
+export async function ensureUser(tokenUser: TokenUser) {
+  const existing = await prisma.user.findUnique({ where: { id: tokenUser.id } });
+  if (existing) {
+    const nameChanged = tokenUser.name && tokenUser.name !== existing.name;
+    const imageChanged = tokenUser.image && tokenUser.image !== existing.avatarUrl;
+    if (nameChanged || imageChanged) {
+      return prisma.user.update({
+        where: { id: existing.id },
+        data: { name: tokenUser.name ?? existing.name, avatarUrl: tokenUser.image ?? existing.avatarUrl },
+      });
+    }
+    return existing;
+  }
 
-    // 2. Ensure the stub/test user exists in Postgres DB to avoid FK constraint errors
-    const user = await prisma.user.upsert({
-      where: { id: userId },
-      update: {},
-      create: {
-        id: userId,
-        email: `${userId}@example.com`,
-        name: `Test User (${userId})`,
+  // `email` is unique: if another row already holds it, keep this user distinct with a placeholder
+  const emailTaken = tokenUser.email
+    ? await prisma.user.findUnique({ where: { email: tokenUser.email } })
+    : null;
+  const email =
+    tokenUser.email && !emailTaken ? tokenUser.email : `${tokenUser.id}@users.outskill.invalid`;
+
+  try {
+    return await prisma.user.create({
+      data: {
+        id: tokenUser.id,
+        googleId: tokenUser.id,
+        email,
+        name: tokenUser.name ?? null,
+        avatarUrl: tokenUser.image ?? null,
       },
     });
-
-    // 3. Attach user context to the request object for downstream controllers
-    req.user = {
-      id: user.id,
-      email: user.email,
-    };
-
-    // 4. Pass execution to the next middleware or route handler in the chain
-    next();
-  } catch (error: any) {
-    console.error('Auth middleware error:', error);
-    res.status(500).json({
-      error: 'Failed to authenticate stub user',
-      details: error?.message || String(error),
-    });
+  } catch (error) {
+    // The dashboard fires several requests at once on first load; another one may have
+    // created this user a moment ago. Use that row instead of failing.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const created = await prisma.user.findUnique({ where: { id: tokenUser.id } });
+      if (created) return created;
+    }
+    throw error;
   }
 }
 
+/**
+ * authMiddleware()
+ *
+ * HOW IT WORKS (STEP-BY-STEP):
+ * 1. Reads the bearer token from the `Authorization` header.
+ * 2. Verifies signature, expiry, issuer and audience (`outskill-api`).
+ * 3. Ensures the user row exists (first visit creates it).
+ * 4. Sets `req.user = { id, email }` and calls `next()`.
+ */
+export async function authMiddleware(
+  req: AuthenticatedRequest,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  const header = req.headers.authorization;
+  const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+
+  if (!token) {
+    next(new AppError('Sign in to continue: no access token was sent.', 401, 'UNAUTHORIZED'));
+    return;
+  }
+
+  let tokenUser: TokenUser;
+  try {
+    tokenUser = await verifyUserToken(token, API_AUDIENCE);
+  } catch {
+    next(new AppError('Your session has expired or is invalid. Sign in again.', 401, 'UNAUTHORIZED'));
+    return;
+  }
+
+  try {
+    const user = await ensureUser(tokenUser);
+    req.user = { id: user.id, email: user.email };
+    next();
+  } catch (error) {
+    next(error);
+  }
+}

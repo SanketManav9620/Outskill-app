@@ -12,6 +12,12 @@ import { Providers } from '@/components/Providers';
  * - Imports global Tailwind CSS styles.
  * - Wraps child page hierarchies inside client-side context providers (`Providers`).
  * 
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * Ye pooray frontend ka main parent container hai. Jab bhi user kisi bhi page
+ * (`/`, `/login`, `/dashboard`) par jata hai, Next.js sabse pehle is layout ko load
+ * karta hai. Ye `globals.css` lagata hai aur `Providers` ke zariye login session ka
+ * context pooray app me accessible banata hai.
+ * 
  * CONTROL FLOW:
  * Every route in Next.js (e.g. `/`, `/login`, `/dashboard`) renders inside this
  * RootLayout component. The `{children}` prop is replaced by the matching `page.tsx`.

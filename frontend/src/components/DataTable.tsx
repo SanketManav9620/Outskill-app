@@ -13,6 +13,10 @@ import { Mail } from 'lucide-react';
  * - Features animated pulse skeleton loaders when `isLoading === true`.
  * - Displays an empty state banner with custom icon and guidance text when `rows.length === 0`.
  * 
+ * 💡 Hinglish Crux:
+ * Ye ek generic, reusable table component hai. Isme loading skeleton animations, empty state banners,
+ * aur custom cell rendering built-in hai taaki Scheduled, Sent aur Failed teeno tables ek hi design share karein.
+ * 
  * PROPS:
  * - columns: Array of Column definitions (`key`, `header`, optional `render` callback).
  * - rows: Array of records to display.
@@ -33,7 +37,14 @@ export interface DataTableProps<T = any> {
   emptyMessage?: string;
 }
 
-
+/**
+ * DataTable Component
+ * 💡 Hinglish Crux (Data Flow & Work):
+ * Reusable table presentation component.
+ * 1) Agar `isLoading === true` hai, toh gray animated pulse bars (skeletons) dikhata hai.
+ * 2) Agar `rows.length === 0` hai, toh friendly empty message banner render karta hai.
+ * 3) Agar rows hain, toh columns array ke instructions ke according har cell ko clean UI me render karta hai.
+ */
 export function DataTable<T = any>({
   columns,
   rows,
