@@ -1,53 +1,32 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSession } from 'next-auth/react';
+import { Plus, Search, X } from 'lucide-react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { ComposeModal } from '@/components/ComposeModal';
-import { ScheduledEmailsTable } from '@/components/ScheduledEmailsTable';
-import { SentEmailsTable } from '@/components/SentEmailsTable';
-import { FailedEmailsTable } from '@/components/FailedEmailsTable';
+import { EmailsTable, EmailsTableStatus } from '@/components/EmailsTable';
 import { DataTable, Column } from '@/components/DataTable';
+import { MessageCell, RecipientCell, StatusChip, TimeCell } from '@/components/EmailCells';
 import { apiFetch, getSlackConnectUrl } from '@/lib/api';
-import {
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  X,
-  Send,
-  ShieldCheck,
-  Zap,
-  Layers,
-} from 'lucide-react';
 
 /**
  * ============================================================================
  * MAIN DASHBOARD PAGE (app/dashboard/page.tsx)
  * ============================================================================
  * WHAT THIS FILE DOES:
- * - Core user dashboard for managing and inspecting all email queue operations.
- * - Coordinates state between tabs ('scheduled', 'sent', 'failed').
- * - Runs periodic background polling (every 5 seconds) for real-time queue metrics.
- * - Manages live full-text search across subject, body, and recipients via Elasticsearch.
- * - Handles Slack workspace OAuth connection and status reporting.
- * - Coordinates the "Schedule Campaign" ComposeModal dialog.
- * 
+ * - The signed-in home: a greeting with "Compose new email", a summary row that
+ *   doubles as the tabs (Scheduled / Sent / Failed with live counts), a search
+ *   box, and the table for the selected tab.
+ * - Polls the three counts every 5 seconds.
+ * - Searches (Elasticsearch, Postgres fallback) 300 ms after typing stops.
+ * - Handles the Slack connect flow and its ?slack= result on return.
+ *
  * 💡 Hinglish Crux:
- * Ye frontend ka main dashboard controller hai. Yaha top stats cards (Scheduled, Sent, Failed)
- * har 5 second me auto-refresh hote hain, tabs switch hote hain, live search execute hoti hai,
- * aur naya email campaign schedule karne ke liye modal popup manage hota hai.
- * 
- * COMPONENT LIFECYCLE & DATA FLOW:
- * 1. On Mount:
- *    - `fetchMetrics()` queries backend for scheduled, sent, and failed job counts.
- *    - `checkSlackStatus()` calls `/api/slack/status` to display the Slack badge.
- * 2. Tab Navigation:
- *    - Switching tabs alters `activeTab`, dynamically mounting the corresponding table.
- * 3. Search:
- *    - As the user types into the header search input, `executeSearch()` calls
- *      `/api/emails/search?q=...&status=...` and renders filtered results.
- * 4. Scheduling Campaign:
- *    - Clicking "Schedule Campaign" opens `ComposeModal`. On submit, success toast
- *      appears and metrics auto-refresh.
+ * Ye login ke baad ka main page hai. Upar greeting aur "Compose new email" button,
+ * phir ek row jisme Scheduled/Sent/Failed ke counts hain (yahi tabs ka kaam bhi karti hai),
+ * phir search aur table. Counts har 5 second me refresh hote hain. Search typing rukne
+ * ke 300ms baad chalti hai taaki har letter pe request na jaye.
  */
 
 // Interface matching the backend EmailJob JSON response contract
@@ -68,131 +47,157 @@ export interface EmailJobItem {
   };
 }
 
+type Toast = { kind: 'success' | 'error'; text: string } | null;
+
+const TABS: { id: EmailsTableStatus; label: string; note: string }[] = [
+  { id: 'scheduled', label: 'Scheduled', note: 'Waiting to leave' },
+  { id: 'sent', label: 'Sent', note: 'Delivered' },
+  { id: 'failed', label: 'Failed', note: 'Need a look' },
+];
+
+const TITLES: Record<EmailsTableStatus, { title: string; description: string }> = {
+  scheduled: {
+    title: 'Scheduled emails',
+    description: 'Each one leaves at its time, and no sender goes over its hourly limit.',
+  },
+  sent: {
+    title: 'Sent emails',
+    description: 'Delivered emails, newest first.',
+  },
+  failed: {
+    title: 'Failed emails',
+    description: 'Tried 3 times without getting through. The reason is next to each one.',
+  },
+};
+
+const searchColumns: Column<EmailJobItem>[] = [
+  {
+    key: 'recipientEmail',
+    header: 'To',
+    render: (row) => <RecipientCell email={row.recipientEmail} />,
+  },
+  {
+    key: 'subject',
+    header: 'Message',
+    render: (row) => <MessageCell subject={row.subject} body={row.body} />,
+  },
+  {
+    key: 'when',
+    header: 'When',
+    render: (row) => <TimeCell value={row.sentAt || row.scheduledAt} />,
+  },
+  {
+    key: 'status',
+    header: 'Status',
+    align: 'right',
+    render: (row) => <StatusChip status={row.status} />,
+  },
+];
+
+function greeting(date = new Date()): string {
+  const h = date.getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
 export default function DashboardPage() {
-  // Navigation & Tab State
-  const [activeTab, setActiveTab] = useState<'scheduled' | 'sent' | 'failed'>('scheduled');
-  
-  // Search State
+  const { data: session } = useSession();
+  const firstName = session?.user?.name?.split(' ')[0];
+
+  const [activeTab, setActiveTab] = useState<EmailsTableStatus>('scheduled');
+
+  // Worked out in the browser: the server's clock and timezone may differ from the user's
+  const [hello, setHello] = useState('Hello');
+  useEffect(() => setHello(greeting()), []);
+
+  // Search: `searchQuery` follows the input; `debouncedQuery` drives the request
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [searchResults, setSearchResults] = useState<EmailJobItem[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const searchRequestId = useRef(0);
+  const [searchAttempt, setSearchAttempt] = useState(0);
 
-  // Modal & Toast UI State
   const [isComposeOpen, setIsComposeOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [toastError, setToastError] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>();
 
-  // Slack Integration State
   const [slackConnected, setSlackConnected] = useState(false);
   const [slackTeamName, setSlackTeamName] = useState<string | null>(null);
 
-  // Live Metrics State (Cards on top of dashboard)
-  const [metrics, setMetrics] = useState({
-    scheduledCount: 0,
-    sentCount: 0,
-    failedCount: 0,
-  });
+  const [metrics, setMetrics] = useState<Record<EmailsTableStatus, number> | null>(null);
+
+  /**
+   * showToast()
+   * 💡 Hinglish Crux: Ek hi jagah se success/error message 5 second ke liye dikhata hai.
+   */
+  const showToast = useCallback((kind: 'success' | 'error', text: string) => {
+    clearTimeout(toastTimer.current);
+    setToast({ kind, text });
+    toastTimer.current = setTimeout(() => setToast(null), 5000);
+  }, []);
 
   /**
    * fetchMetrics()
-   * 
-   * TASK / PURPOSE:
-   * Concurrently queries backend email endpoints to tally count of scheduled, sent, and failed jobs.
-   * 
-   * 💡 Hinglish Crux (Data Flow & Work):
-   * Backend se Scheduled, Sent aur Failed emails ka count ek sath (Promise.all se) mangata hai
-   * aur top dashboard cards me update karta hai. Har 5 second me interval se auto-run hota hai.
-   * 
-   * WHEN REQUEST REACHES HERE:
-   * Called on initial mount and every 5 seconds via setInterval.
-   * 
-   * HOW IT GENERATES DATA:
-   * Issues `Promise.all` fetching `/api/emails?status=...&limit=1` for all 3 statuses.
-   * Updates `metrics` state hook to trigger React re-render.
+   * 💡 Hinglish Crux: Scheduled, Sent aur Failed ka count ek sath mangata hai (har 5 second).
    */
   const fetchMetrics = useCallback(async () => {
     try {
-      const [schedData, sentData, failData] = await Promise.all([
+      const totalOf = (json: any) =>
+        json.pagination?.total ?? json.totalCount ?? (json.data?.length || 0);
+      const [sched, sent, failed] = await Promise.all([
         apiFetch('/api/emails?status=scheduled&limit=1'),
         apiFetch('/api/emails?status=sent&limit=1'),
         apiFetch('/api/emails?status=failed&limit=1'),
       ]);
-      setMetrics({
-        scheduledCount: schedData.pagination?.total ?? schedData.totalCount ?? (schedData.data?.length || 0),
-        sentCount: sentData.pagination?.total ?? sentData.totalCount ?? (sentData.data?.length || 0),
-        failedCount: failData.pagination?.total ?? failData.totalCount ?? (failData.data?.length || 0),
-      });
-    } catch (err) {
-      // silent fetch failure for metrics
+      setMetrics({ scheduled: totalOf(sched), sent: totalOf(sent), failed: totalOf(failed) });
+    } catch {
+      // The table below shows the load error; the counts just keep their last value
     }
   }, []);
 
-  // Poll metrics every 5 seconds
   useEffect(() => {
     fetchMetrics();
     const interval = setInterval(fetchMetrics, 5000);
     return () => clearInterval(interval);
   }, [fetchMetrics]);
 
-  /**
-   * handleComposeSuccess()
-   * 💡 Hinglish Crux: Jab user naya batch schedule kar leta hai, ye function green toast dikhata hai aur counters refresh karta hai.
-   */
-  const handleComposeSuccess = (count: number) => {
-    setToastMessage(`Successfully scheduled ${count} email job(s)!`);
-    fetchMetrics(); // Refresh live counters
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 5000);
-  };
+  // Wait until typing pauses before searching
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
 
   /**
-   * handleFetchError()
-   * 💡 Hinglish Crux: Kisi bhi API call me problem aane par 5 second ke liye red error notification popup karta hai.
+   * Search effect
+   * 💡 Hinglish Crux: Sirf latest search ka result dikhata hai; purani slow response naye
+   * result ko overwrite nahi kar sakti (requestId check).
    */
-  const handleFetchError = (err: Error) => {
-    setToastError(`Error: ${err.message || 'An unexpected error occurred'}`);
-    setTimeout(() => {
-      setToastError(null);
-    }, 5000);
-  };
-
-  /**
-   * executeSearch()
-   * 
-   * TASK / PURPOSE:
-   * Executes full-text search against the backend `/api/emails/search` endpoint.
-   * 
-   * 💡 Hinglish Crux (Data Flow & Work):
-   * User jaise hi header search bar me keyword likhta hai ya tab switch karta hai,
-   * ye backend ke `/api/emails/search` endpoint se matching emails fetch karke table me dikhata hai.
-   * 
-   * WHEN REQUEST REACHES HERE:
-   * Called whenever `searchQuery` or `activeTab` changes.
-   */
-  const executeSearch = useCallback(async () => {
-    if (!searchQuery.trim()) {
+  useEffect(() => {
+    if (!debouncedQuery) {
       setSearchResults([]);
+      setSearchError(null);
       return;
     }
-
+    const requestId = ++searchRequestId.current;
     setIsSearching(true);
-    try {
-      const json = await apiFetch<{ data?: EmailJobItem[] }>(
-        `/api/emails/search?q=${encodeURIComponent(searchQuery)}&status=${activeTab}`
-      );
-      setSearchResults(json.data || []);
-    } catch (err: any) {
-      handleFetchError(err);
-    } finally {
-      setIsSearching(false);
-    }
-  }, [searchQuery, activeTab]);
+    setSearchError(null);
+    apiFetch<{ data?: EmailJobItem[] }>(
+      `/api/emails/search?q=${encodeURIComponent(debouncedQuery)}&status=${activeTab}`,
+    )
+      .then((json) => {
+        if (requestId === searchRequestId.current) setSearchResults(json.data || []);
+      })
+      .catch((err: Error) => {
+        if (requestId === searchRequestId.current) setSearchError(err.message || 'Search failed.');
+      })
+      .finally(() => {
+        if (requestId === searchRequestId.current) setIsSearching(false);
+      });
+  }, [debouncedQuery, activeTab, searchAttempt]);
 
-  /**
-   * checkSlackStatus()
-   * 💡 Hinglish Crux: Backend `/api/slack/status` se check karta hai ki user ka Slack connected hai ya nahi taaki green badge render ho.
-   */
   const checkSlackStatus = useCallback(async () => {
     try {
       const json = await apiFetch('/api/slack/status');
@@ -217,241 +222,222 @@ export default function DashboardPage() {
     const slackResult = params.get('slack');
     if (!slackResult) return;
     if (slackResult === 'connected') {
-      setToastMessage('Slack connected. Rate-limit alerts will go to your channel.');
-      setTimeout(() => setToastMessage(null), 5000);
+      showToast('success', 'Slack connected. Hourly-limit alerts will go to your channel.');
     } else if (slackResult === 'denied') {
-      handleFetchError(new Error('Slack was not connected because access was not approved.'));
+      showToast('error', 'Slack was not connected because access was not approved.');
     } else {
-      handleFetchError(new Error('Slack could not be connected. Try Connect Slack again.'));
+      showToast('error', 'Slack could not be connected. Try Connect Slack again.');
     }
     params.delete('slack');
     const rest = params.toString();
     window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
-  }, []);
+  }, [showToast]);
 
-  useEffect(() => {
-    executeSearch();
-  }, [executeSearch]);
-
-  /**
-   * handleConnectSlack()
-   * 💡 Hinglish Crux: "Connect Slack" button click par browser ko backend OAuth URL `/auth/slack/start` pe redirect karta hai.
-   */
   const handleConnectSlack = async () => {
     try {
       window.location.href = await getSlackConnectUrl();
     } catch (err: any) {
-      handleFetchError(err);
+      showToast('error', err.message || 'Could not start the Slack connection.');
     }
   };
 
-  const searchColumns: Column<EmailJobItem>[] = [
-    {
-      key: 'recipientEmail',
-      header: 'Recipient',
-      render: (row) => <span className="font-semibold text-[#23456c]">{row.recipientEmail}</span>,
-    },
-    {
-      key: 'subject',
-      header: 'Subject & Content',
-      render: (row) => (
-        <div className="max-w-xs">
-          <p className="font-medium text-[#23456c] truncate">{row.subject}</p>
-          <p className="text-[11px] text-[#627289] truncate mt-0.5">{row.body}</p>
-        </div>
-      ),
-    },
-    {
-      key: 'scheduledAt',
-      header: 'Timestamp',
-      render: (row) => (
-        <span className="text-[#627289]">
-          {new Date(row.sentAt || row.scheduledAt).toLocaleString()}
-        </span>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (row) => (
-        <span
-          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[11px] font-semibold border ${
-            row.status === 'SCHEDULED'
-              ? 'bg-[#6e2a7e]/10 text-[#6e2a7e] border-[#6e2a7e]/20'
-              : row.status === 'SENT'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : 'bg-rose-50 text-rose-800 border-rose-200'
-          }`}
-        >
-          {row.status === 'SCHEDULED' && <Clock className="h-3 w-3" />}
-          {row.status === 'SENT' && <CheckCircle2 className="h-3 w-3" />}
-          {row.status === 'FAILED' && <AlertCircle className="h-3 w-3" />}
-          {row.status}
-        </span>
-      ),
-    },
-  ];
+  const handleComposeSuccess = (count: number) => {
+    showToast('success', `${count} email${count === 1 ? '' : 's'} scheduled.`);
+    setActiveTab('scheduled');
+    fetchMetrics();
+  };
+
+  // Arrow keys move between tabs (standard tablist behaviour)
+  const onTabKeyDown = (e: React.KeyboardEvent, index: number) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const next = (index + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length;
+    setActiveTab(TABS[next].id);
+    document.getElementById(`tab-${TABS[next].id}`)?.focus();
+  };
+
+  const composeButton = (
+    <button
+      type="button"
+      id="compose-email-btn"
+      onClick={() => setIsComposeOpen(true)}
+      className="inline-flex items-center gap-2 rounded-full bg-plum px-5 py-2.5 text-[15px] font-semibold text-white shadow-lift transition-colors hover:bg-plum-deep active:translate-y-px"
+    >
+      <Plus className="h-4 w-4" aria-hidden="true" />
+      Compose new email
+    </button>
+  );
+
+  const searching = debouncedQuery !== '';
+  const heading = TITLES[activeTab];
 
   return (
     <DashboardLayout
-      activeTab={activeTab}
-      onTabChange={setActiveTab}
-      onComposeClick={() => setIsComposeOpen(true)}
-      searchQuery={searchQuery}
-      onSearchChange={setSearchQuery}
       slackConnected={slackConnected}
       slackTeamName={slackTeamName}
       onConnectSlack={handleConnectSlack}
     >
-      <div className="space-y-6">
-        
-        {/* Real Analytical Stats Cards Bar (Fills empty dashboard space) */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          
-          {/* Stat 1: Scheduled Queue */}
-          <div
-            onClick={() => setActiveTab('scheduled')}
-            className={`cursor-pointer rounded-2xl border p-4 transition-all ${
-              activeTab === 'scheduled'
-                ? 'border-[#6e2a7e] bg-[#ffffff] shadow-md ring-1 ring-[#6e2a7e]'
-                : 'border-[#e2deea] bg-[#ffffff] hover:border-[#6e2a7e]/40'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#627289]">Scheduled Queue</span>
-              <div className="rounded-lg bg-[#6e2a7e]/10 p-2 text-[#6e2a7e]">
-                <Clock className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between">
-              <span className="text-2xl font-extrabold text-[#23456c]">{metrics.scheduledCount}</span>
-              <span className="text-[11px] font-semibold text-[#6e2a7e]">Pending Jobs</span>
-            </div>
-          </div>
-
-          {/* Stat 2: Sent History */}
-          <div
-            onClick={() => setActiveTab('sent')}
-            className={`cursor-pointer rounded-2xl border p-4 transition-all ${
-              activeTab === 'sent'
-                ? 'border-[#6e2a7e] bg-[#ffffff] shadow-md ring-1 ring-[#6e2a7e]'
-                : 'border-[#e2deea] bg-[#ffffff] hover:border-[#6e2a7e]/40'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#627289]">Delivered History</span>
-              <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700">
-                <Send className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between">
-              <span className="text-2xl font-extrabold text-[#23456c]">{metrics.sentCount}</span>
-              <span className="text-[11px] font-semibold text-emerald-700">Dispatched</span>
-            </div>
-          </div>
-
-          {/* Stat 3: Failed Logs */}
-          <div
-            onClick={() => setActiveTab('failed')}
-            className={`cursor-pointer rounded-2xl border p-4 transition-all ${
-              activeTab === 'failed'
-                ? 'border-rose-500 bg-[#ffffff] shadow-md ring-1 ring-rose-500'
-                : 'border-[#e2deea] bg-[#ffffff] hover:border-rose-300'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#627289]">Failed Jobs</span>
-              <div className="rounded-lg bg-rose-50 p-2 text-rose-700">
-                <AlertCircle className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between">
-              <span className="text-2xl font-extrabold text-[#23456c]">{metrics.failedCount}</span>
-              <span className="text-[11px] font-semibold text-rose-700">Needs Review</span>
-            </div>
-          </div>
-
-          {/* Stat 4: Hourly Sender Rate Cap */}
-          <div className="rounded-2xl border border-[#e2deea] bg-[#ffffff] p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#627289]">Sender Throttling Rate</span>
-              <div className="rounded-lg bg-[#5e80c4]/10 p-2 text-[#5e80c4]">
-                <Zap className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between">
-              <span className="text-2xl font-extrabold text-[#23456c]">100 <span className="text-xs font-normal text-[#627289]">/ hr</span></span>
-              <span className="text-[11px] font-semibold text-[#5e80c4]">Concurrency: 5</span>
-            </div>
-          </div>
+      {/* Greeting + primary action */}
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-[2.1rem] leading-tight text-ink sm:text-[2.6rem]">
+            {hello}
+            {firstName ? `, ${firstName}` : ''}
+          </h1>
+          <p className="mt-1.5 text-[15px] text-ink-soft">
+            {metrics
+              ? metrics.scheduled > 0
+                ? `${metrics.scheduled} email${metrics.scheduled === 1 ? ' is' : 's are'} waiting to go out.`
+                : 'Nothing is waiting to go out right now.'
+              : 'Checking your queue…'}
+          </p>
         </div>
+        {composeButton}
+      </div>
 
-        {/* Table Control Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-bold capitalize text-[#23456c] flex items-center gap-2">
-              {activeTab === 'scheduled' && <Clock className="h-5 w-5 text-[#6e2a7e]" />}
-              {activeTab === 'sent' && <CheckCircle2 className="h-5 w-5 text-emerald-600" />}
-              {activeTab === 'failed' && <AlertCircle className="h-5 w-5 text-rose-600" />}
-              <span>{activeTab} Email Jobs</span>
-            </h2>
-            <p className="text-xs text-[#627289] mt-0.5">
-              {searchQuery ? `Filter query: "${searchQuery}"` : `Displaying active items in ${activeTab} queue`}
-            </p>
-          </div>
+      {/* Summary row = tabs */}
+      <div className="mt-8 grid grid-cols-3 overflow-hidden rounded-2xl border border-kraft bg-paper shadow-paper lg:grid-cols-4">
+        <div role="tablist" aria-label="Email queues" className="contents">
+          {TABS.map((tab, i) => {
+            const selected = activeTab === tab.id;
+            const count = metrics?.[tab.id];
+            const alert = tab.id === 'failed' && (count ?? 0) > 0;
+            return (
+              <button
+                key={tab.id}
+                id={`tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls="queue-panel"
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => onTabKeyDown(e, i)}
+                className={`relative px-4 py-4 text-left transition-colors sm:px-6 sm:py-5 ${
+                  i > 0 ? 'border-l border-kraft/60' : ''
+                } ${selected ? 'bg-slip' : 'hover:bg-slip/50'}`}
+              >
+                <span
+                  className={`absolute inset-x-0 top-0 h-[3px] ${selected ? 'bg-plum' : 'bg-transparent'}`}
+                  aria-hidden="true"
+                />
+                <span
+                  className={`block text-sm font-semibold ${selected ? 'text-ink' : 'text-ink-soft'}`}
+                >
+                  {tab.label}
+                </span>
+                <span
+                  className={`mt-1 block font-display text-3xl tabular-nums sm:text-4xl ${
+                    alert ? 'text-fail' : 'text-ink'
+                  }`}
+                >
+                  {count ?? '–'}
+                </span>
+                <span className="mt-0.5 hidden text-[13px] text-ink-soft sm:block">{tab.note}</span>
+              </button>
+            );
+          })}
         </div>
+        <div className="hidden border-l border-kraft/60 px-6 py-5 lg:block">
+          <span className="block text-sm font-semibold text-ink-soft">Hourly limit</span>
+          <span className="mt-1 block font-display text-4xl text-ink">
+            100<span className="ml-1 font-sans text-base text-ink-soft">/ sender</span>
+          </span>
+          <span className="mt-0.5 block text-[13px] text-ink-soft">
+            The rest wait for the next hour
+          </span>
+        </div>
+      </div>
 
-        {/* Main Table View */}
-        {searchQuery.trim() !== '' ? (
+      {/* Section heading + search */}
+      <div className="mt-10 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+        <div>
+          <h2 className="font-display text-2xl text-ink">
+            {searching ? `Results for “${debouncedQuery}”` : heading.title}
+          </h2>
+          <p className="mt-1 text-[15px] text-ink-soft">
+            {searching
+              ? isSearching
+                ? 'Searching…'
+                : `${searchResults.length} match${searchResults.length === 1 ? '' : 'es'} in ${heading.title.toLowerCase()}`
+              : heading.description}
+          </p>
+        </div>
+        <div className="relative w-full md:w-80">
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft"
+            aria-hidden="true"
+          />
+          <input
+            id="search-input"
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search recipient, subject or text"
+            aria-label={`Search ${heading.title.toLowerCase()}`}
+            className="w-full rounded-full border border-kraft bg-slip py-2.5 pl-10 pr-10 text-[15px] text-ink placeholder:text-ink-soft/80 focus:border-plum focus:outline-none focus:ring-2 focus:ring-plum/20"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-ink-soft hover:bg-ink/10 hover:text-ink"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div id="queue-panel" role="tabpanel" aria-labelledby={`tab-${activeTab}`} className="mt-5">
+        {searching ? (
           <DataTable
+            caption={`Search results for ${debouncedQuery}`}
             columns={searchColumns}
             rows={searchResults}
             isLoading={isSearching}
-            emptyMessage={`No email jobs match "${searchQuery}".`}
+            error={searchError}
+            onRetry={() => setSearchAttempt((n) => n + 1)}
+            emptyTitle="No matches"
+            emptyMessage={`Nothing in ${heading.title.toLowerCase()} matches “${debouncedQuery}”. Try a different word or another tab.`}
           />
-        ) : activeTab === 'scheduled' ? (
-          <ScheduledEmailsTable onError={handleFetchError} />
-        ) : activeTab === 'sent' ? (
-          <SentEmailsTable onError={handleFetchError} />
         ) : (
-          <FailedEmailsTable onError={handleFetchError} />
+          <EmailsTable key={activeTab} status={activeTab} emptyAction={composeButton} />
         )}
       </div>
 
-      {/* Toast Success Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 rounded-xl border border-emerald-300 bg-[#ffffff] px-4 py-3 text-xs font-semibold text-emerald-800 shadow-lg">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-          <span>{toastMessage}</span>
-          <button
-            onClick={() => setToastMessage(null)}
-            className="ml-2 rounded-md p-1 text-[#627289] hover:bg-[#c7bcd3]/40 hover:text-[#23456c]"
+      {/* One toast region, announced to screen readers */}
+      <div aria-live="polite" className="pointer-events-none fixed bottom-6 right-6 z-50">
+        {toast && (
+          <div
+            className="pointer-events-auto flex max-w-sm items-start gap-3 rounded-2xl bg-ink px-4 py-3.5 text-[15px] text-slip shadow-paper"
+            role={toast.kind === 'error' ? 'alert' : 'status'}
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+            <span
+              className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                toast.kind === 'success' ? 'bg-[#7fc8a0]' : 'bg-[#e38d7f]'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="flex-1">{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss"
+              className="-mr-1 rounded-full p-1 text-slip/70 hover:bg-white/10 hover:text-slip"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
 
-      {/* Toast Error Notification */}
-      {toastError && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 rounded-xl border border-rose-300 bg-[#ffffff] px-4 py-3 text-xs font-semibold text-rose-800 shadow-lg">
-          <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
-          <span>{toastError}</span>
-          <button
-            onClick={() => setToastError(null)}
-            className="ml-2 rounded-md p-1 text-[#627289] hover:bg-[#c7bcd3]/40 hover:text-[#23456c]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Compose Email Modal */}
       <ComposeModal
         isOpen={isComposeOpen}
         onClose={() => setIsComposeOpen(false)}
         onSuccess={handleComposeSuccess}
-        onError={(errMsg) => handleFetchError(new Error(errMsg))}
+        onError={(msg) => showToast('error', msg)}
       />
     </DashboardLayout>
   );

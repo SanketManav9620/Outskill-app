@@ -2,21 +2,46 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * App-wide base: the same manila paper, ink text and fonts as the landing page.
+ * Colours live in tailwind.config.ts; fonts come from app/fonts.ts via <html> variables.
+ * 💡 Hinglish Crux: Poori app ka base background, text colour aur font yaha set hota hai.
+ */
 :root {
-  --bg-main: #f8f7fa;
-  --bg-card: #ffffff;
-  --bg-[#c7bcd3]: #c7bcd3;
-  --text-dark: #23456c;
-  --brand-purple: #6e2a7e;
-  --brand-purple-hover: #582165;
-  --accent-blue: #5e80c4;
-  --border-soft: #e2deea;
-  --text-muted: #627289;
+  --manila: #dccba8;
+  --ink: #1f2b45;
+  --plum: #6e2a7e;
 }
 
 body {
-  color: var(--text-dark);
-  background-color: var(--bg-main);
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ink);
+  background-color: var(--manila);
+  font-family: var(--ld-font-text), system-ui, -apple-system, 'Segoe UI', sans-serif;
   min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--plum);
+  color: #fff;
+}
+
+/* Faint paper fibre, same as the landing page */
+.paper-texture {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .27 0 0 0 0 .12 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* One consistent keyboard focus ring everywhere */
+:where(a, button, input, textarea, select, [role='tab']):focus-visible {
+  outline: 2px solid var(--plum);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

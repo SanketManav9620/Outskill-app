@@ -3,19 +3,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Papa from 'papaparse';
 import { apiFetch } from '@/lib/api';
-import {
-  X,
-  Send,
-  Calendar,
-  Mail,
-  Upload,
-  FileText,
-  AlertCircle,
-  CheckCircle2,
-  Trash2,
-  Clock,
-  Zap,
-} from 'lucide-react';
+import { X, Upload, AlertCircle, Trash2 } from 'lucide-react';
+import { formatWhen } from './EmailCells';
 
 /**
  * ============================================================================
@@ -81,6 +70,9 @@ function defaultStartTime(): string {
 // A start time this far in the past is still accepted (the user took a moment to click)
 const PAST_GRACE_MS = 60_000;
 
+// Default per-sender hourly limit on the server (MAX_EMAILS_PER_HOUR_PER_SENDER)
+const DEFAULT_HOURLY_LIMIT = 100;
+
 function userTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'your local time';
@@ -97,7 +89,8 @@ export function ComposeModal({ isOpen, onClose, onSuccess, onError }: ComposeMod
   // Local wall-clock time, default 1 minute from now (see toLocalInputValue above)
   const [startTime, setStartTime] = useState(defaultStartTime);
   const [delaySeconds, setDelaySeconds] = useState(2);
-  const [hourlyLimit, setHourlyLimit] = useState(100);
+  // The real limit is the server's MAX_EMAILS_PER_HOUR_PER_SENDER (default 100); the API ignores this value
+  const hourlyLimit = DEFAULT_HOURLY_LIMIT;
 
   // Recipient Processing States
   const [validEmails, setValidEmails] = useState<string[]>([]);
@@ -109,6 +102,22 @@ export function ComposeModal({ isOpen, onClose, onSuccess, onError }: ComposeMod
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Escape closes the window; the page behind does not scroll while it is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [isOpen, loading, onClose]);
 
   // The modal stays mounted while the dashboard is open, so a default chosen at page load
   // goes stale. Each time it opens, move a start time that has already passed to "now + 1 min".
@@ -170,8 +179,19 @@ export function ComposeModal({ isOpen, onClose, onSuccess, onError }: ComposeMod
    */
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    // Reset so choosing the same file again still triggers a change
+    e.target.value = '';
+    if (file) processFile(file);
+  };
 
+  const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) processFile(file);
+  };
+
+  const processFile = (file: File) => {
     setUploadedFileName(file.name);
     setError(null);
 
@@ -313,64 +333,118 @@ export function ComposeModal({ isOpen, onClose, onSuccess, onError }: ComposeMod
     }
   };
 
-  return (
-    <div className="animate-in fade-in fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#23456c]/30 p-4 backdrop-blur-sm duration-200">
-      <div className="relative my-8 w-full max-w-2xl rounded-2xl border border-[#e2deea] bg-[#ffffff] p-6 text-[#23456c] shadow-2xl">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-[#e2deea] pb-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#6e2a7e] text-white">
-              <Mail className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-[#23456c]">Compose & Schedule Batch Emails</h2>
-              <p className="text-xs text-[#627289]">
-                Recipient import, stagger delay & rate limits
-              </p>
-            </div>
-          </div>
+  // Plain-language summary of what will happen, shown above the Schedule button
+  const recipientCount = validEmails.length;
+  const plannedStart = new Date(startTime);
+  let summary: string | null = null;
+  if (recipientCount > 0 && !Number.isNaN(plannedStart.getTime())) {
+    const gapMs = (recipientCount - 1) * Math.max(0, Number(delaySeconds) || 0) * 1000;
+    const limitMs = Math.floor((recipientCount - 1) / hourlyLimit) * 3_600_000;
+    const last = new Date(plannedStart.getTime() + Math.max(gapMs, limitMs));
+    const sender = senderId.trim() ? `sender “${senderId.trim()}”` : 'your default sender';
+    const firstText = formatWhen(plannedStart);
+    const lastText = formatWhen(last);
+    const gap = Math.max(0, Number(delaySeconds) || 0);
+    if (recipientCount === 1) {
+      summary = `1 email from ${sender}, leaving ${firstText}.`;
+    } else if (firstText === lastText) {
+      summary = `${recipientCount} emails from ${sender}, all leaving ${firstText}${
+        gap > 0 ? `, ${gap} second${gap === 1 ? '' : 's'} apart` : ''
+      }.`;
+    } else {
+      summary = `${recipientCount} emails from ${sender}. The first leaves ${firstText}, the last around ${lastText}${
+        limitMs > gapMs ? ' (spread out by the hourly limit)' : ''
+      }.`;
+    }
+  }
 
+  const field =
+    'w-full rounded-xl border border-kraft bg-paper/60 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-ink-soft/70 focus:border-plum focus:bg-slip focus:outline-none focus:ring-2 focus:ring-plum/20';
+  const label = 'mb-1.5 block text-sm font-semibold text-ink';
+  const step = 'font-display text-lg text-ink';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/40 p-4 backdrop-blur-sm sm:items-center"
+      onMouseDown={(e) => {
+        // Clicking the dimmed backdrop closes the window (not while sending)
+        if (e.target === e.currentTarget && !loading) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="compose-title"
+        className="relative my-8 w-full max-w-2xl overflow-hidden rounded-2xl border border-kraft bg-slip text-ink shadow-paper"
+      >
+        {/* Envelope edge, same as the landing page board */}
+        <div
+          className="h-1.5 w-full opacity-85"
+          style={{
+            background:
+              'repeating-linear-gradient(-45deg,#6e2a7e 0 10px,#f3ebd9 10px 16px,#1f2b45 16px 26px,#f3ebd9 26px 32px)',
+          }}
+          aria-hidden="true"
+        />
+
+        <div className="flex items-start justify-between gap-4 px-6 pb-4 pt-5 sm:px-8">
+          <div>
+            <h2 id="compose-title" className="font-display text-2xl text-ink">
+              New email
+            </h2>
+            <p className="mt-1 text-[15px] text-ink-soft">
+              Write it once, add who it goes to, and pick when it leaves.
+            </p>
+          </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[#627289] transition-colors hover:bg-[#f8f7fa] hover:text-[#23456c]"
+            aria-label="Close"
+            className="-mr-2 rounded-full p-2 text-ink-soft transition-colors hover:bg-ink/10 hover:text-ink"
           >
-            <X className="h-5 w-5" />
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Modal Error Alert */}
-        {error && (
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          {/* Subject & Sender ID */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-[#23456c]">
-                Subject Line
+        <form onSubmit={handleSubmit} className="divide-y divide-kraft/50 border-t border-kraft/60">
+          {/* 1. Message */}
+          <fieldset className="space-y-4 px-6 py-5 sm:px-8">
+            <legend className="sr-only">Message</legend>
+            <p className={step} aria-hidden="true">
+              Message
+            </p>
+            <div>
+              <label htmlFor="compose-subject" className={label}>
+                Subject
               </label>
               <input
                 id="compose-subject"
                 type="text"
                 required
+                autoFocus
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Outskill Product Launch Update"
-                className="w-full rounded-xl border border-[#e2deea] bg-[#f8f7fa] px-3.5 py-2 text-xs text-[#23456c] placeholder-[#627289] focus:border-[#6e2a7e] focus:outline-none focus:ring-1 focus:ring-[#6e2a7e]"
+                placeholder="Your March invoice"
+                className={field}
               />
             </div>
-
             <div>
-              <label
-                htmlFor="compose-sender"
-                className="mb-1 block text-xs font-semibold text-[#23456c]"
-              >
-                Sender ID (optional)
+              <label htmlFor="compose-body" className={label}>
+                Message
+              </label>
+              <textarea
+                id="compose-body"
+                required
+                rows={5}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                placeholder="Hi there, your invoice for March is ready…"
+                className={`${field} resize-y leading-relaxed`}
+              />
+            </div>
+            <div>
+              <label htmlFor="compose-sender" className={label}>
+                Send from <span className="font-normal text-ink-soft">(optional)</span>
               </label>
               <input
                 id="compose-sender"
@@ -378,178 +452,225 @@ export function ComposeModal({ isOpen, onClose, onSuccess, onError }: ComposeMod
                 value={senderId}
                 onChange={(e) => setSenderId(e.target.value)}
                 placeholder="Your default sender"
-                className="w-full rounded-xl border border-[#e2deea] bg-[#f8f7fa] px-3.5 py-2 text-xs text-[#23456c] placeholder-[#627289] focus:border-[#6e2a7e] focus:outline-none focus:ring-1 focus:ring-[#6e2a7e]"
+                aria-describedby="compose-sender-hint"
+                className={field}
               />
+              <p id="compose-sender-hint" className="mt-1.5 text-[13px] text-ink-soft">
+                Leave empty to use your own default sender. Each sender has its own hourly limit.
+              </p>
             </div>
-          </div>
+          </fieldset>
 
-          {/* Email Body */}
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-[#23456c]">Email Content</label>
-            <textarea
-              id="compose-body"
-              required
-              rows={3}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder="Write your email body message here..."
-              className="w-full rounded-xl border border-[#e2deea] bg-[#f8f7fa] px-3.5 py-2 text-xs text-[#23456c] placeholder-[#627289] focus:border-[#6e2a7e] focus:outline-none focus:ring-1 focus:ring-[#6e2a7e]"
-            />
-          </div>
-
-          {/* Recipient File Upload Section */}
-          <div className="space-y-3 rounded-xl border border-[#e2deea] bg-[#f8f7fa] p-4">
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-[#23456c]">
-                <FileText className="h-4 w-4 text-[#5e80c4]" />
-                <span>Recipients (CSV / TXT Upload)</span>
-              </label>
-
-              {validEmails.length > 0 && (
-                <span
-                  id="detected-count-badge"
-                  className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>{validEmails.length} email addresses detected</span>
-                </span>
-              )}
+          {/* 2. Recipients */}
+          <fieldset className="space-y-4 px-6 py-5 sm:px-8">
+            <legend className="sr-only">Recipients</legend>
+            <div className="flex items-baseline justify-between gap-3">
+              <p className={step} aria-hidden="true">
+                Recipients
+              </p>
+              <span
+                id="detected-count-badge"
+                className={`text-sm font-semibold ${recipientCount > 0 ? 'text-sent' : 'text-ink-soft'}`}
+                aria-live="polite"
+              >
+                {recipientCount > 0
+                  ? `${recipientCount} address${recipientCount === 1 ? '' : 'es'} ready`
+                  : 'None added yet'}
+              </span>
             </div>
 
-            {/* File Dropzone & Manual Add */}
-            <div className="flex flex-col items-center gap-3 sm:flex-row">
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-[1.5px] border-dashed px-4 py-6 text-center transition-colors ${
+                isDragging ? 'border-plum bg-plum/5' : 'border-kraft bg-paper/40 hover:bg-paper/70'
+              }`}
+            >
+              <Upload className="h-5 w-5 text-plum" aria-hidden="true" />
+              <span className="text-[15px] font-semibold text-ink">
+                {uploadedFileName
+                  ? `Loaded ${uploadedFileName}`
+                  : 'Drop a CSV or TXT file, or click to choose'}
+              </span>
+              <span className="text-[13px] text-ink-soft">
+                Every email address in the file is picked up
+              </span>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv, .txt"
+                accept=".csv,.txt"
                 onChange={handleFileUpload}
-                className="hidden"
+                className="sr-only"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-2 rounded-xl border border-dashed border-[#5e80c4]/40 bg-[#5e80c4]/10 px-4 py-2 text-xs font-semibold text-[#23456c] transition hover:bg-[#5e80c4]/20"
-              >
-                <Upload className="h-4 w-4 text-[#5e80c4]" />
-                <span>
-                  {uploadedFileName ? `Uploaded: ${uploadedFileName}` : 'Upload CSV / TXT file'}
-                </span>
-              </button>
+            </label>
 
-              <div className="flex w-full flex-1 items-center gap-2">
+            <div>
+              <label htmlFor="compose-paste" className={label}>
+                Or paste addresses
+              </label>
+              <div className="flex gap-2">
                 <input
+                  id="compose-paste"
                   type="text"
                   value={manualInput}
                   onChange={(e) => setManualInput(e.target.value)}
-                  placeholder="Or paste email addresses..."
-                  className="flex-1 rounded-xl border border-[#e2deea] bg-[#ffffff] px-3 py-2 text-xs text-[#23456c] placeholder-[#627289] focus:border-[#6e2a7e] focus:outline-none"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddManualEmails();
+                    }
+                  }}
+                  placeholder="priya@example.com, dan@example.com"
+                  className={field}
                 />
                 <button
                   type="button"
                   onClick={handleAddManualEmails}
-                  className="rounded-xl border border-[#e2deea] bg-[#c7bcd3]/30 px-3 py-2 text-xs font-medium text-[#23456c] hover:bg-[#c7bcd3]/50"
+                  className="shrink-0 rounded-xl border-[1.5px] border-ink px-4 text-sm font-semibold text-ink transition-colors hover:bg-ink hover:text-slip"
                 >
                   Add
                 </button>
               </div>
             </div>
 
+            {recipientCount > 0 && (
+              <p className="text-[13px] leading-relaxed text-ink-soft">
+                {validEmails.slice(0, 4).join(', ')}
+                {recipientCount > 4 ? ` and ${recipientCount - 4} more` : ''}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setValidEmails([]);
+                    setUploadedFileName(null);
+                  }}
+                  className="ml-2 font-semibold text-plum underline-offset-4 hover:underline"
+                >
+                  Clear all
+                </button>
+              </p>
+            )}
+
             {invalidRows.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3">
-                <div className="flex items-center justify-between text-xs text-amber-900">
-                  <div className="flex items-center gap-1.5 font-semibold">
-                    <AlertCircle className="h-4 w-4" />
-                    <span>{invalidRows.length} invalid recipient rows found</span>
+              <div className="rounded-xl border border-held/40 bg-held/10 p-3.5 text-sm text-ink">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-held" aria-hidden="true" />
+                    <div>
+                      <p className="font-semibold">
+                        {invalidRows.length} entr
+                        {invalidRows.length === 1 ? 'y isn’t' : 'ies aren’t'} a valid email and will
+                        be skipped
+                      </p>
+                      <p className="mt-0.5 break-all text-[13px] text-ink-soft">
+                        {invalidRows.slice(0, 3).join(', ')}
+                        {invalidRows.length > 3 ? ` and ${invalidRows.length - 3} more` : ''}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={handleRemoveInvalidRows}
-                    className="flex items-center gap-1 rounded-md bg-amber-200/60 px-2 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-300/60"
+                    className="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[13px] font-semibold text-held hover:bg-held/15"
                   >
-                    <Trash2 className="h-3 w-3" />
-                    <span>Remove all invalid rows</span>
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Dismiss
                   </button>
                 </div>
               </div>
             )}
-          </div>
+          </fieldset>
 
-          {/* Schedule Controls */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label
-                htmlFor="compose-start-time"
-                className="mb-1 block flex items-center gap-1 text-xs font-semibold text-[#23456c]"
+          {/* 3. Timing */}
+          <fieldset className="space-y-4 px-6 py-5 sm:px-8">
+            <legend className="sr-only">Timing</legend>
+            <p className={step} aria-hidden="true">
+              Timing
+            </p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="compose-start-time" className={label}>
+                  First email leaves at
+                </label>
+                <input
+                  id="compose-start-time"
+                  type="datetime-local"
+                  required
+                  value={startTime}
+                  min={toLocalInputValue(new Date())}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  aria-describedby="compose-start-time-hint"
+                  className={field}
+                />
+                <p id="compose-start-time-hint" className="mt-1.5 text-[13px] text-ink-soft">
+                  In your time zone ({userTimeZone()})
+                </p>
+              </div>
+              <div>
+                <label htmlFor="compose-delay-seconds" className={label}>
+                  Gap between emails
+                </label>
+                <div className="relative">
+                  <input
+                    id="compose-delay-seconds"
+                    type="number"
+                    min="0"
+                    required
+                    value={delaySeconds}
+                    onChange={(e) => setDelaySeconds(Number(e.target.value))}
+                    aria-describedby="compose-delay-hint"
+                    className={`${field} pr-20`}
+                  />
+                  <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[15px] text-ink-soft">
+                    seconds
+                  </span>
+                </div>
+                <p id="compose-delay-hint" className="mt-1.5 text-[13px] text-ink-soft">
+                  Each sender also stops at {hourlyLimit} emails an hour; the rest wait for the next
+                  hour.
+                </p>
+              </div>
+            </div>
+          </fieldset>
+
+          {/* Summary, errors and actions */}
+          <div className="space-y-4 bg-paper/50 px-6 py-5 sm:px-8">
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-fail/40 bg-fail/10 p-3.5 text-sm text-fail"
               >
-                <Calendar className="h-3.5 w-3.5 text-[#6e2a7e]" />
-                <span>Start Time</span>
-              </label>
-              <input
-                id="compose-start-time"
-                type="datetime-local"
-                required
-                value={startTime}
-                min={toLocalInputValue(new Date())}
-                onChange={(e) => setStartTime(e.target.value)}
-                aria-describedby="compose-start-time-hint"
-                className="w-full rounded-xl border border-[#e2deea] bg-[#f8f7fa] px-3.5 py-2 text-xs text-[#23456c] focus:border-[#6e2a7e] focus:outline-none"
-              />
-              <p id="compose-start-time-hint" className="mt-1 text-[11px] text-[#627289]">
-                In your time zone ({userTimeZone()})
-              </p>
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
+            <p className="text-[15px] text-ink" aria-live="polite">
+              {summary ?? 'Add at least one recipient to see when your emails will leave.'}
+            </p>
+            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full px-5 py-2.5 text-[15px] font-semibold text-ink-soft transition-colors hover:bg-ink/10 hover:text-ink"
+              >
+                Cancel
+              </button>
+              <button
+                id="submit-batch-btn"
+                type="submit"
+                disabled={loading || recipientCount === 0}
+                className="rounded-full bg-plum px-6 py-2.5 text-[15px] font-semibold text-white shadow-lift transition-colors hover:bg-plum-deep disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
+              >
+                {loading
+                  ? 'Scheduling…'
+                  : recipientCount > 0
+                    ? `Schedule ${recipientCount} email${recipientCount === 1 ? '' : 's'}`
+                    : 'Schedule'}
+              </button>
             </div>
-
-            <div>
-              <label className="mb-1 block flex items-center gap-1 text-xs font-semibold text-[#23456c]">
-                <Clock className="h-3.5 w-3.5 text-[#6e2a7e]" />
-                <span>Delay (Seconds)</span>
-              </label>
-              <input
-                id="compose-delay-seconds"
-                type="number"
-                min="0"
-                required
-                value={delaySeconds}
-                onChange={(e) => setDelaySeconds(Number(e.target.value))}
-                className="w-full rounded-xl border border-[#e2deea] bg-[#f8f7fa] px-3.5 py-2 text-xs text-[#23456c] focus:border-[#6e2a7e] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block flex items-center gap-1 text-xs font-semibold text-[#23456c]">
-                <Zap className="h-3.5 w-3.5 text-[#6e2a7e]" />
-                <span>Hourly Limit</span>
-              </label>
-              <input
-                id="compose-hourly-limit"
-                type="number"
-                min="1"
-                required
-                value={hourlyLimit}
-                onChange={(e) => setHourlyLimit(Number(e.target.value))}
-                className="w-full rounded-xl border border-[#e2deea] bg-[#f8f7fa] px-3.5 py-2 text-xs text-[#23456c] focus:border-[#6e2a7e] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Footer Buttons */}
-          <div className="flex items-center justify-end gap-3 border-t border-[#e2deea] pt-4">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-[#e2deea] bg-[#ffffff] px-4 py-2 text-xs font-medium text-[#23456c] hover:bg-[#f8f7fa]"
-            >
-              Cancel
-            </button>
-            <button
-              id="submit-batch-btn"
-              type="submit"
-              disabled={loading || validEmails.length === 0}
-              className="flex items-center gap-2 rounded-xl bg-[#6e2a7e] px-5 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:bg-[#582165] disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>{loading ? 'Scheduling...' : `Schedule ${validEmails.length} Email(s)`}</span>
-            </button>
           </div>
         </form>
       </div>

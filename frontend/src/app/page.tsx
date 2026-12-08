@@ -1,7 +1,6 @@
 import React from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Young_Serif, Schibsted_Grotesk } from 'next/font/google';
 import DispatchBoard from '@/components/landing/DispatchBoard';
 import './landing.css';
 
@@ -31,20 +30,6 @@ export const metadata: Metadata = {
   description:
     'Schedule one email or thousands, space them out, keep every sender under its hourly limit, and track every send.',
 };
-
-const display = Young_Serif({
-  subsets: ['latin'],
-  weight: '400',
-  variable: '--ld-font-display',
-  display: 'swap',
-});
-
-const text = Schibsted_Grotesk({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--ld-font-text',
-  display: 'swap',
-});
 
 const STEPS = [
   {
@@ -119,7 +104,7 @@ function Postmark({ className }: { className?: string }) {
 
 export default function Home() {
   return (
-    <div className={`ld-root ${display.variable} ${text.variable}`}>
+    <div className="ld-root">
       <a href="#main" className="ld-skip">
         Skip to content
       </a>
